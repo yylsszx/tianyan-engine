@@ -1,0 +1,18 @@
+[package]
+name = "ty-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "天演研究命令行：无头批量演化 / 指标 JSONL 导出 / 世界指纹复现"
+
+[[bin]]
+name = "tianyan"
+path = "src/main.rs"
+
+[dependencies]
+ty-core = { workspace = true }
+ty-neural = { workspace = true }
+ty-world = { workspace = true }
+ty-civil = { workspace = true }
+serde_json = { workspace = true }

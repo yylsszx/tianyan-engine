@@ -1,0 +1,17 @@
+[package]
+name = "ty-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "天演 WASM ABI：裸 C ABI + 静态缓冲区，开放全部底层内存视图"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ty-core = { workspace = true }
+ty-neural = { workspace = true }
+ty-world = { workspace = true }
+ty-civil = { workspace = true }
+serde_json = { workspace = true }

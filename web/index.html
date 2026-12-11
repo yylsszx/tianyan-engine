@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>天演 TianYan · 纯涌现多文明研究引擎</title>
+<meta name="description" content="天演 TianYan — Rust→WASM 纯涌现多文明研究引擎：真实神经网络、联邦多层学习、复古像素中国古典色可视化。">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231a1c22'/%3E%3Crect x='4' y='4' width='24' height='24' fill='%23b3402f'/%3E%3Ctext x='16' y='22' font-size='14' text-anchor='middle' fill='%23e8dcc0' font-family='serif'%3E天%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+
+<!-- 载入幕 -->
+<div id="loading">
+  <div class="seal">天演</div>
+  <div class="loading-sub">万物并作，吾以观复</div>
+  <div class="loading-bar"><div id="loadingFill"></div></div>
+</div>
+
+<!-- 地图视口 -->
+<div id="viewport">
+  <div id="world">
+    <canvas id="terrain"></canvas>
+    <canvas id="overlay"></canvas>
+  </div>
+  <canvas id="fx"></canvas>
+  <!-- 复古滤镜（可关） -->
+  <div id="crt"></div>
+  <div id="vignette"></div>
+  <!-- 十字准星提示 -->
+  <div id="hintToast"></div>
+</div>
+
+<!-- 顶栏 -->
+<header id="topbar">
+  <div class="brand">
+    <div class="brand-seal">天演</div>
+    <div class="brand-text">
+      <b>天演</b><span class="en">TianYan Emergence Engine</span>
+      <em id="eraLabel">洪荒</em>
+    </div>
+  </div>
+  <div class="stats">
+    <span class="stat"><i>天历</i><b id="yearLabel">1</b></div>
+    <span class="stat"><i>民</i><b id="popLabel">0</b></span>
+    <span class="stat"><i>邦</i><b id="civsLabel">0</b></span>
+    <span class="stat"><i>邑</i><b id="settlesLabel">0</b></span>
+    <span class="stat"><i>作</i><b id="techLabel">0</b></span>
+    <span class="stat"><i>战</i><b id="warsLabel">0</b></span>
+    <span class="stat"><i>稔</i><b id="wellLabel">0</b></span>
+  </div>
+  <div class="controls">
+    <button id="btnPause" class="btn-icon" title="暂停/继续 (空格)">⏸</button>
+    <div id="speedRow" class="seg">
+      <button class="seg-btn" data-speed="2">½×</button>
+      <button class="seg-btn active" data-speed="4">1×</button>
+      <button class="seg-btn" data-speed="8">2×</button>
+      <button class="seg-btn" data-speed="16">4×</button>
+      <button class="seg-btn" data-speed="32">8×</button>
+      <button class="seg-btn" data-speed="64">16×</button>
+    </div>
+    <button id="btnStep" class="btn-icon" title="单步 (.)">▸|</button>
+  </div>
+  <div class="lens-row" id="lensRow">
+    <button class="lens-btn active" data-lens="0">地势</button>
+    <button class="lens-btn" data-lens="1">形势</button>
+    <button class="lens-btn" data-lens="2">沃土</button>
+    <button class="lens-btn" data-lens="3">货殖</button>
+    <button class="lens-btn" data-lens="4">灵枢</button>
+  </div>
+  <div class="right-tools">
+    <input id="seedInput" type="text" value="42" title="种子（回车重生成）">
+    <button id="btnRegen" class="btn-icon" title="重演世界">⟳</button>
+    <button id="btnFull" class="btn-icon" title="全屏 (F)">⛶</button>
+    <button id="btnShot" class="btn-icon" title="截图 (S)">▣</button>
+    <button id="btnSettings" class="btn-icon" title="设置/参数">⚙</button>
+    <button id="btnCopilot" class="btn-icon copilot-btn" title="司天监 (C)">司</button>
+  </div>
+</header>
+
+<!-- 左：邦国 -->
+<aside id="leftPanel">
+  <div class="panel-title">邦国 <span id="civCountBadge"></span></div>
+  <div id="civList" class="panel-body"></div>
+  <div class="panel-title mini">小图</div>
+  <canvas id="minimap" width="128" height="80"></canvas>
+</aside>
+
+<!-- 右：观 -->
+<aside id="rightPanel">
+  <div class="tabs" id="inspectorTabs">
+    <button class="itab active" data-tab="geo">地</button>
+    <button class="itab" data-tab="civ">邦</button>
+    <button class="itab" data-tab="nn">灵枢</button>
+    <button class="itab" data-tab="chron">史</button>
+    <button class="itab" data-tab="low">底层</button>
+  </div>
+  <div id="inspectorBody" class="panel-body">…</div>
+</aside>
+
+<!-- 底：史记与图 -->
+<footer id="bottomBar">
+  <div id="ticker"><div id="tickerInner"></div></div>
+  <div id="chartsRow">
+    <div class="chart-box"><label>民数</label><canvas id="chartPop" width="180" height="44"></canvas></div>
+    <div class="chart-box"><label>邦数</label><canvas id="chartCiv" width="120" height="44"></canvas></div>
+    <div class="chart-box"><label>作数</label><canvas id="chartTech" width="120" height="44"></canvas></div>
+    <div class="chart-box"><label>稔度</label><canvas id="chartWell" width="120" height="44"></canvas></div>
+    <div class="chart-box"><label>神经损失 pg/v/wm</label><canvas id="chartLoss" width="240" height="44"></canvas></div>
+  </div>
+</footer>
+
+<!-- 司天监 Copilot -->
+<section id="copilotPanel" class="hidden">
+  <div class="copilot-head">
+    <span class="copilot-title">司天监 · Copilot</span>
+    <span id="copilotMode" class="copilot-mode">离线</span>
+    <button id="btnCopilotCfg" class="btn-icon tiny" title="模型接入设置">⚙</button>
+    <button id="btnCopilotClose" class="btn-icon tiny" title="收起 (C)">✕</button>
+  </div>
+  <div id="chatLog"></div>
+  <div class="copilot-tools" id="copilotToolRow"></div>
+  <div class="copilot-input-row">
+    <input id="chatInput" type="text" placeholder="问天演之世：如「分析当前局势」「谁将崛起」">
+    <button id="chatSend" class="btn-cinnabar">进言</button>
+  </div>
+</section>
+
+<!-- 司天监模型配置 -->
+<div id="copilotCfgModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-title">司天监 · 智能体接入</div>
+    <div class="modal-body">
+      <p class="hint">司天监是标准 tool-use 智能体。接入任意 OpenAI 兼容接口（GLM / DeepSeek / Moonshot / OpenAI / Ollama…）即可对话式研究；未接入时由内建离线分析师基于真实模拟数据作答。</p>
+      <label class="field"><span>模式</span>
+        <select id="cpMode">
+          <option value="offline">内建离线（无需网络）</option>
+          <option value="openai">OpenAI 兼容接口</option>
+        </select>
+      </label>
+      <label class="field"><span>Base URL</span><input id="cpBase" type="text" placeholder="https://open.bigmodel.cn/api/paas/v4"></label>
+      <label class="field"><span>API Key</span><input id="cpKey" type="password" placeholder="仅存于本机 localStorage"></label>
+      <label class="field"><span>模型</span><input id="cpModel" type="text" placeholder="glm-4.6 / deepseek-chat / gpt-4o …"></label>
+      <div class="modal-actions">
+        <button id="cpSave" class="btn-cinnabar">存</button>
+        <button id="cpClose" class="btn-ghost">弃</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 设置/参数 -->
+<div id="settingsModal" class="modal hidden">
+  <div class="modal-card wide">
+    <div class="modal-title">参数 · 全部底层旋钮</div>
+    <div class="modal-body">
+      <div class="tabs mini-tabs">
+        <button class="itab active" data-stab="sim">演化</button>
+        <button class="itab" data-stab="nn">神经</button>
+        <button class="itab" data-stab="terr">领土</button>
+        <button class="itab" data-stab="world">世界</button>
+        <button class="itab" data-stab="sys">系统</button>
+      </div>
+      <div id="paramsBody"></div>
+    </div>
+    <div class="modal-actions">
+      <span class="hint" id="paramsHint">修改世界类参数后需点「重演」生效。</span>
+      <button id="paramsClose" class="btn-ghost">合</button>
+    </div>
+  </div>
+</div>
+
+<!-- 存档工具 -->
+<div id="saveModal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-title">存档 · 天演世界</div>
+    <div class="modal-body">
+      <div class="modal-actions">
+        <button id="btnSaveWorld" class="btn-cinnabar">存世界（下载 JSON）</button>
+        <label class="btn-ghost file">载世界<input id="fileLoad" type="file" accept=".json,.txt"></label>
+        <button id="saveClose" class="btn-ghost">合</button>
+      </div>
+      <p class="hint">存档含全部文明、聚落、领土与神经网络权重；民之个体大脑由文明脑确定性重建（文化灌注近似）。</p>
+    </div>
+  </div>
+</div>
+
+<script src="js/bridge.js"></script>
+<script src="js/render.js"></script>
+<script src="js/copilot.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

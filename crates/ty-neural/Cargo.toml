@@ -1,0 +1,10 @@
+[package]
+name = "ty-neural"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "天演神经网络库：真实反向传播 / Adam / Actor-Critic / 世界模型回归（零外部依赖）"
+
+[dependencies]
+ty-core = { workspace = true }

@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ty-core",
+    "crates/ty-neural",
+    "crates/ty-world",
+    "crates/ty-civil",
+    "crates/ty-wasm",
+    "crates/ty-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["yylsszx"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ty-core = { path = "crates/ty-core" }
+ty-neural = { path = "crates/ty-neural" }
+ty-world = { path = "crates/ty-world" }
+ty-civil = { path = "crates/ty-civil" }
+
+# 研究引擎需要确定性：全部随机数来自显式 RNG，跨平台一致。
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,11 @@
+[package]
+name = "ty-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "天演世界库：程序化地形 / 十四生境 / 五行资源 / 河流水文"
+
+[dependencies]
+ty-core = { workspace = true }
+serde = { workspace = true }

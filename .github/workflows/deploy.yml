@@ -1,0 +1,39 @@
+name: 部署天演至 Cloudflare Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust（含 wasm32 目标）
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+
+      - name: 运行全部测试（学习真实性门禁）
+        run: cargo test --workspace --release
+
+      - name: 构建 WASM
+        run: cargo build --release --target wasm32-unknown-unknown -p ty-wasm
+
+      - name: 放置产物
+        run: |
+          cp target/wasm32-unknown-unknown/release/ty_wasm.wasm web/wasm/tianyan.wasm
+          ls -la web/wasm/
+
+      - name: 部署 Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy web --project-name=tianyan --branch=main

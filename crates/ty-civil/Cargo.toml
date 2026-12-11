@@ -1,0 +1,14 @@
+[package]
+name = "ty-civil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "天演文明库：纯涌现代理 / 聚落 / 邦国 / 领土神经式扩张 / 文化演化 / 史记"
+
+[dependencies]
+ty-core = { workspace = true }
+ty-neural = { workspace = true }
+ty-world = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

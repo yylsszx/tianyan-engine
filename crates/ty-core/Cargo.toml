@@ -1,0 +1,10 @@
+[package]
+name = "ty-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "天演核心库：确定性 RNG、值噪声/FBM、数学工具、全局配置"
+
+[dependencies]
+serde = { workspace = true }
