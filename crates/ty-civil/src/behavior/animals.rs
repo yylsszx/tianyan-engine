@@ -66,9 +66,9 @@ impl Sim {
                 wl.y = ny;
             }
         }
-        // 袭人：近者咬
+        // 袭人：近者咬（咬后 80 tick 冷却）
         let wolves = self.wolves.clone();
-        for wl in wolves.iter() {
+        for (wi, wl) in wolves.iter().enumerate() {
             if wl.cd > 0 {
                 continue;
             }
@@ -81,6 +81,7 @@ impl Sim {
                 }
             });
             let Some(ai) = victim else { continue };
+            self.wolves[wi].cd = 80;
             // 咬中率（The Human Box：0.18 + energy*0.10，亲卫减半）
             let kin_guard = self.kin_count_near(ai, 3);
             let p = (0.18 + self.agents[ai].energy * 0.10)
@@ -103,15 +104,60 @@ impl Sim {
                 dead.push(wi);
             }
         }
-        // 狼群繁息（林中，维持生态平衡）
-        if self.wolves.len() < (self.cfg.behav.wolves as usize).min(WOLF_MAX)
-            && self.rng.chance(self.cfg.behav.wolf_respawn)
-        {
+        // 狼群繁衍：双狼相遇而群未满 → 产崽（免同步灭绝）
+        let cap = (self.cfg.behav.wolves as usize).min(WOLF_MAX);
+        if self.wolves.len() >= 2 && self.wolves.len() < cap && self.tick % 16 == 0 {
+            'pair: for a in 0..self.wolves.len() {
+                for b in (a + 1)..self.wolves.len() {
+                    let d = (self.wolves[a].x - self.wolves[b].x).abs()
+                        + (self.wolves[a].y - self.wolves[b].y).abs();
+                    if d <= 3.0 && self.rng.chance(0.35) {
+                        self.wolves.push(Wolf {
+                            x: self.wolves[a].x,
+                            y: self.wolves[a].y,
+                            hp: 1.0,
+                            cd: 120,
+                        });
+                        break 'pair;
+                    }
+                }
+            }
+        }
+        // 狼群繁息（林中；濒危时每 300 tick 强制补一小群，防绝迹）
+        let respawn_p = if self.wolves.len() < 4 {
+            self.cfg.behav.wolf_respawn * 6.0
+        } else {
+            self.cfg.behav.wolf_respawn
+        };
+        let mut spawned: Vec<Wolf> = Vec::new();
+        if self.wolves.len() < cap && self.rng.chance(respawn_p) {
+            if let Some(wl) = self.wolf_in_forest(w, h) {
+                spawned.push(wl);
+            }
+        }
+        if self.wolves.is_empty() && self.tick % 300 == 0 {
+            for _ in 0..3 {
+                if let Some(wl) = self.wolf_in_forest(w, h) {
+                    spawned.push(wl);
+                }
+            }
+        }
+        for wl in spawned {
+            self.wolves.push(wl);
+        }
+        for wi in dead.iter().rev() {
+            self.wolves.remove(*wi);
+        }
+    }
+
+    /// 于林中随机点产一狼。
+    fn wolf_in_forest(&mut self, w: i32, h: i32) -> Option<Wolf> {
+        for _ in 0..8 {
             let x = self.rng.int(w as usize) as i32;
             let y = self.rng.int(h as usize) as i32;
             let i = (y * w + x) as usize;
             if self.world.land[i] && matches!(self.world.biome[i], 4 | 5) {
-                self.wolves.push(Wolf {
+                return Some(Wolf {
                     x: x as f32 + 0.5,
                     y: y as f32 + 0.5,
                     hp: 1.0,
@@ -119,14 +165,7 @@ impl Sim {
                 });
             }
         }
-        for wi in dead.iter().rev() {
-            self.wolves.remove(*wi);
-        }
-    }
-
-    fn wolves_tick_bite_chronicle(&mut self, ai: usize, dmg: f32) {
-        let _ = (ai, dmg);
-        // 咬伤太频繁，不逐条入史；由 mortality 汇总
+        None
     }
 
     /// 戍守者搏狼：邻近狼 hp -0.4，狼毙则记功。

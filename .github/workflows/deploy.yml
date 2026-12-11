@@ -28,7 +28,7 @@ jobs:
 
       - name: 放置产物
         run: |
-          cp target/wasm32-unknown-unknown/release/ty_wasm.wasm web/wasm/tianyan-v2.wasm
+          cp target/wasm32-unknown-unknown/release/ty_wasm.wasm web/wasm/tianyan-v3.wasm
           ls -la web/wasm/
 
       - name: 部署 Cloudflare Pages
