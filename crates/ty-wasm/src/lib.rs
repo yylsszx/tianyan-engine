@@ -120,17 +120,19 @@ pub unsafe extern "C" fn ty_init_json(ptr: u32, len: u32) -> u32 {
 }
 
 unsafe fn slice_in(ptr: u32, len: u32) -> &'static [u8] {
-    // ptr 是线性内存绝对地址；须落在输入缓冲区界内
+    // wasm32：ptr 是线性内存绝对地址（≥ base）；
+    // 原生测试：64 位地址无法经 u32 传递，用相对偏移 0。
     let base = SCRATCH_IN_BUF.as_ptr() as usize;
     let s = ptr as usize;
     let e = s + len as usize;
-    if s >= base && e <= base + SCRATCH_IN {
-        let r = s - base;
-        let r2 = e - base;
-        &SCRATCH_IN_BUF[r..r2]
+    let (r, r2) = if s >= base && e <= base + SCRATCH_IN {
+        (s - base, e - base)
+    } else if s < SCRATCH_IN && e <= SCRATCH_IN {
+        (s, e)
     } else {
-        &SCRATCH_IN_BUF[0..0]
-    }
+        return &SCRATCH_IN_BUF[0..0];
+    };
+    &SCRATCH_IN_BUF[r..r2]
 }
 
 #[no_mangle]
@@ -1071,7 +1073,7 @@ mod tests {
             assert!(len > 2);
             let txt = std::str::from_utf8(&SCRATCH_OUT[..len as usize]).unwrap();
             assert!(txt.starts_with('['));
-            // 查询
+            // 查询（原生走相对偏移；wasm32 由 JS 传绝对地址）
             let q = br#"{"op":"stats"}"#;
             SCRATCH_IN_BUF[..q.len()].copy_from_slice(q);
             let n = ty_query(0, q.len() as u32);
