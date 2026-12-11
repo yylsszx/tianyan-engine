@@ -33,6 +33,10 @@
 | 前端 | 原生 JS + Canvas 复古像素风、中国古典色系、五透镜（地势/形势/沃土/货殖/灵枢）、司天监 Copilot（tool-use 智能体） |
 | 部署 | Cloudflare Pages 纯静态托管（WASM 无服务器） |
 
+## 线上即开即玩
+
+**<https://tianyan-4ju.pages.dev>** —— WASM 引擎全在浏览器本地运行，无任何服务端。
+
 ## 快速开始
 
 依赖：Rust（stable，含 wasm32-unknown-unknown target）、任一静态文件服务器（Python 或 Node）。

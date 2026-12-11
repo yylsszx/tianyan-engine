@@ -100,3 +100,10 @@ jobs:
 3. 本地 `python3 -m http.server` 预览：世界生成、透镜切换、事件流、存读档可用。
 4. `ty_fingerprint` 在同一 seed 下网页与 CLI 输出一致（跨宿主一致性冒烟）。
 5. 若改动了 ABI（ty-wasm 导出或缓冲区布局），同步更新 docs/API.md 的表，并 bump 头部 version 字段约定。
+
+
+## 实际部署（2026-12-11）
+
+- 线上地址：<https://tianyan-4ju.pages.dev>（项目名 `tianyan-4ju`：`tianyan` 全局重名，Cloudflare 自动加后缀）
+- 账号内项目名：`tianyan`，生产分支 `main`
+- 推送 `main` 即自动触发 `.github/workflows/deploy.yml`：cargo test（学习真实性门禁）→ wasm 构建 → wrangler pages deploy
