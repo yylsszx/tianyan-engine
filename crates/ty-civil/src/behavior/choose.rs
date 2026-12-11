@@ -45,6 +45,34 @@ impl Sim {
         self.world.idx(xi, yi)
     }
 
+    /// 邻域民遍历（空间哈希：只扫 (x±r, y±r) 格）。
+    pub fn for_each_agent_near(&self, x: i32, y: i32, r: i32, mut f: impl FnMut(&Self, usize)) {
+        let w = self.world.w as i32;
+        let h = self.world.h as i32;
+        for oy in (-r)..=(r) {
+            for ox in (-r)..=(r) {
+                let nx = x + ox;
+                let ny = y + oy;
+                if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                    continue;
+                }
+                let cell = (ny * w + nx) as usize;
+                for &ai in &self.cell_agents[cell] {
+                    f(self, ai as usize);
+                }
+            }
+        }
+    }
+
+    /// 两民是否亲（母同/互为父母/子女/伴侣）。
+    pub fn is_kin_pair(&self, a: &crate::agent::Agent, b: &crate::agent::Agent) -> bool {
+        (b.mother == a.mother && a.mother != 0)
+            || b.id == a.mother
+            || b.id == a.father
+            || a.children.contains(&b.id)
+            || (b.id == a.partner && a.partner != 0)
+    }
+
     /// 最近可见食源（food[ci] > 0.5 的格，r 内）。
     pub fn nearest_food(&self, x: i32, y: i32, r: i32) -> Option<(i32, i32)> {
         self.scan_radius(x, y, r, |sim, i| sim.food[i] > 0.5 && sim.world.land[i])
@@ -130,55 +158,62 @@ impl Sim {
         matches!(self.world.biome[i], 4 | 5)
     }
 
-    /// 亲在 r 内。
+    /// 亲在 r 内（空间哈希）。
     pub fn kin_within(&self, ai: usize, r: i32) -> bool {
-        let a = &self.agents[ai];
-        let id = a.id;
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
-        for b in self.agents.iter() {
-            if !b.alive || b.id == id {
-                continue;
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
+        let mut found = false;
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            if found || s.agents[bi].id == id {
+                return;
             }
-            if b.mother == a.mother && a.mother != 0
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || b.partner == id && a.partner != 0
-            {
-                let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
-                if d <= r {
-                    return true;
-                }
+            if s.is_kin_pair(&s.agents[ai], &s.agents[bi]) {
+                found = true;
             }
-        }
-        false
+        });
+        found
     }
 
-    /// 最近亲（含伴侣）格位。
+    /// 最近亲（含伴侣）格位（空间哈希；max_r ≥ 64 时全表扫）。
     pub fn nearest_kin(&self, ai: usize, max_r: i32) -> Option<(i32, i32, u32)> {
-        let a = &self.agents[ai];
-        let id = a.id;
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
+        if max_r > 64 {
+            // 远亲：全表扫（稀有事件，每 40 tick 一次）
+            let mut best: Option<(i32, i32, u32)> = None;
+            let mut bd = i32::MAX;
+            for b in self.agents.iter() {
+                if !b.alive || b.id == id {
+                    continue;
+                }
+                if !self.is_kin_pair(&self.agents[ai], b) {
+                    continue;
+                }
+                let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
+                if d < bd {
+                    bd = d;
+                    best = Some((b.x.floor() as i32, b.y.floor() as i32, b.id));
+                }
+            }
+            return best;
+        }
         let mut best: Option<(i32, i32, u32)> = None;
         let mut bd = i32::MAX;
-        for b in self.agents.iter() {
-            if !b.alive || b.id == id {
-                continue;
-            }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if !is_kin {
-                continue;
+        self.for_each_agent_near(x, y, max_r, |s, bi| {
+            let b = &s.agents[bi];
+            if b.id == id || !s.is_kin_pair(&s.agents[ai], b) {
+                return;
             }
             let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
-            if d < bd && d <= max_r {
+            if d < bd {
                 bd = d;
                 best = Some((b.x.floor() as i32, b.y.floor() as i32, b.id));
             }
-        }
+        });
         best
     }
 
@@ -1120,46 +1155,42 @@ impl Sim {
     }
 
     fn healthy_kin_within(&self, ai: usize, r: i32) -> bool {
-        let a = &self.agents[ai];
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id || b.infection > 0.2 {
-                continue;
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
+        let mut found = false;
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            let b = &s.agents[bi];
+            if found || b.id == id || b.infection > 0.2 {
+                return;
             }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if is_kin && (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= r {
-                return true;
+            if s.is_kin_pair(&s.agents[ai], b) {
+                found = true;
             }
-        }
-        false
+        });
+        found
     }
 
     fn kin_centroid(&self, ai: usize) -> (i32, i32) {
-        let a = &self.agents[ai];
+        let (id, ax, ay) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
         let mut sx = 0i64;
         let mut sy = 0i64;
         let mut n = 0i64;
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id {
-                continue;
+        self.for_each_agent_near(ax, ay, 4, |s, bi| {
+            let b = &s.agents[bi];
+            if b.id == id || !s.is_kin_pair(&s.agents[ai], b) {
+                return;
             }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if is_kin {
-                sx += b.x.floor() as i64;
-                sy += b.y.floor() as i64;
-                n += 1;
-            }
-        }
+            sx += b.x.floor() as i64;
+            sy += b.y.floor() as i64;
+            n += 1;
+        });
         if n == 0 {
-            (a.x.floor() as i32, a.y.floor() as i32)
+            (ax, ay)
         } else {
             ((sx / n) as i32, (sy / n) as i32)
         }
@@ -1194,22 +1225,21 @@ impl Sim {
     }
 
     fn hungry_kin_within(&self, ai: usize, r: i32) -> bool {
-        let a = &self.agents[ai];
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id || b.energy > 0.30 {
-                continue;
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
+        let mut found = false;
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            let b = &s.agents[bi];
+            if found || b.id == id || b.energy > 0.30 {
+                return;
             }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if is_kin && (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= r {
-                return true;
+            if s.is_kin_pair(&s.agents[ai], b) {
+                found = true;
             }
-        }
-        false
+        });
+        found
     }
 
     fn nearest_friend_xy(&self, ai: usize) -> Option<(i32, i32)> {

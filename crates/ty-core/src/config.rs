@@ -175,7 +175,7 @@ impl Default for Config {
             },
             behav: BehavCfg {
                 wolves: 18,
-                wolf_respawn: 0.002,
+                wolf_respawn: 0.005,
                 rota: 64,
             },
         }

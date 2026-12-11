@@ -75,16 +75,11 @@ impl Sim {
             // 找最近可咬之民（2.5 格）
             let (wx, wy) = (wl.x.floor() as i32, wl.y.floor() as i32);
             let mut victim: Option<usize> = None;
-            for (ai, a) in self.agents.iter().enumerate() {
-                if !a.alive {
-                    continue;
+            self.for_each_agent_near(wx, wy, 2, |_s, bi| {
+                if victim.is_none() {
+                    victim = Some(bi);
                 }
-                let d = (a.x.floor() as i32 - wx).abs() + (a.y.floor() as i32 - wy).abs();
-                if d <= 2 {
-                    victim = Some(ai);
-                    break;
-                }
-            }
+            });
             let Some(ai) = victim else { continue };
             // 咬中率（The Human Box：0.18 + energy*0.10，亲卫减半）
             let kin_guard = self.kin_count_near(ai, 3);
@@ -101,14 +96,14 @@ impl Sim {
                 self.danger[cell] = (self.danger[cell] + 0.8).min(2.0);
             }
         }
-        // 戍者搏狼：戍守动作后由 act 阶段调 wolf_hunt_near；此处处理狼 hp 衰减（饿）
+        // 狼代谢（缓饿，寿 ~11 昼）
         for wi in 0..self.wolves.len() {
-            self.wolves[wi].hp -= 0.0008;
+            self.wolves[wi].hp -= 0.0003;
             if self.wolves[wi].hp <= 0.0 {
                 dead.push(wi);
             }
         }
-        // 狼补充（林中）
+        // 狼群繁息（林中，维持生态平衡）
         if self.wolves.len() < (self.cfg.behav.wolves as usize).min(WOLF_MAX)
             && self.rng.chance(self.cfg.behav.wolf_respawn)
         {
@@ -197,22 +192,17 @@ impl Sim {
     }
 
     fn kin_count_near(&self, ai: usize, r: i32) -> usize {
-        let a = &self.agents[ai];
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
         let mut n = 0;
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id {
-                continue;
-            }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if is_kin && (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= r {
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            let b = &s.agents[bi];
+            if b.id != id && s.is_kin_pair(&s.agents[ai], b) {
                 n += 1;
             }
-        }
+        });
         n
     }
 }

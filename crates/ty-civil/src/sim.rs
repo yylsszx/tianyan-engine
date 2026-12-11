@@ -49,6 +49,10 @@ pub struct Sim {
     pub near_dist: Vec<f32>,
     /// 每格民数。
     pub cell_count: Vec<u16>,
+    /// 每格民索引（空间哈希，O(n) 重建，邻域查询免全表扫）。
+    pub cell_agents: Vec<Vec<u32>>,
+    /// 上 tick 被占的格（增量清空用）。
+    pub occupied_cells: Vec<u32>,
     /// 邦国两两战意（含亡国记录位）。
     pub heat: [[f32; crate::HEAT_N]; crate::HEAT_N],
     pub era: u8,
@@ -86,6 +90,8 @@ impl Sim {
             near_settle: Vec::new(),
             near_dist: Vec::new(),
             cell_count: vec![0; n],
+            cell_agents: vec![Vec::new(); n],
+            occupied_cells: Vec::new(),
             heat: [[0.0; crate::HEAT_N]; crate::HEAT_N],
             era: 0,
             next_agent_id: 0,
@@ -400,10 +406,17 @@ impl Sim {
     pub fn step(&mut self) {
         self.tick += 1;
         self.cell_count.fill(0);
-        for a in self.agents.iter() {
+        // 增量清空：只清上 tick 之占格（典型 < 2k 格而非 41k）
+        for &c in &self.occupied_cells {
+            self.cell_agents[c as usize].clear();
+        }
+        self.occupied_cells.clear();
+        for (ai, a) in self.agents.iter().enumerate() {
             if a.alive {
-                let i = self.cell_idx_f(a.x, a.y);
-                self.cell_count[i] += 1;
+                let i = self.cell_idx_f(a.x, a.y) as u32;
+                self.cell_count[i as usize] += 1;
+                self.cell_agents[i as usize].push(ai as u32);
+                self.occupied_cells.push(i);
             }
         }
         if self.tick % 8 == 0 {

@@ -106,16 +106,16 @@ impl Sim {
             // —— 12 挑衅：挑战生人（邻者异邦） ——
             12 => {
                 let mut victim: Option<usize> = None;
-                for bj in 0..self.agents.len() {
-                    let b = &self.agents[bj];
-                    if !b.alive || b.civ == self.agents[ai].civ {
-                        continue;
+                let my_civ = self.agents[ai].civ;
+                self.for_each_agent_near(x, y, 2, |s, bj| {
+                    if victim.is_some() {
+                        return;
                     }
-                    if (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= 2 {
+                    let b = &s.agents[bj];
+                    if b.alive && b.civ != my_civ {
                         victim = Some(bj);
-                        break;
                     }
-                }
+                });
                 if let Some(bj) = victim {
                     let kin_back = self.kin_count_near_agent(bj, 3);
                     let dmg = if kin_back >= 2 {
@@ -592,22 +592,17 @@ impl Sim {
     }
 
     fn kin_count_near_agent(&self, ai: usize, r: i32) -> usize {
-        let a = &self.agents[ai];
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
         let mut n = 0;
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id {
-                continue;
-            }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if is_kin && (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= r {
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            let b = &s.agents[bi];
+            if b.id != id && s.is_kin_pair(&s.agents[ai], b) {
                 n += 1;
             }
-        }
+        });
         n
     }
 

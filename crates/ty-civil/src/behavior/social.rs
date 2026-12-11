@@ -288,22 +288,29 @@ impl Sim {
         let female = a.female;
         let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
         let civ = a.civ;
-        let mut found: Option<usize> = None;
-        for bj in 0..self.agents.len() {
-            let b = &self.agents[bj];
+        // 先收集候选，再掷骰（空间哈希只读）
+        let mut cands: Vec<usize> = Vec::new();
+        self.for_each_agent_near(x, y, 2, |s, bj| {
+            let b = &s.agents[bj];
             if !b.alive || b.id == id || b.partner != 0 || b.age < crate::behavior::ADULT_AGE {
-                continue;
+                return;
             }
-            if b.female == female {
-                continue;
+            if b.female != female && b.civ == civ {
+                cands.push(bj);
             }
-            // 同邦优先，异邦亦可（融合）
-            let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
-            if d <= 2 && (b.civ == civ || self.rng.f01() < 0.2) {
-                found = Some(bj);
-                break;
-            }
+        });
+        if cands.is_empty() {
+            // 无同邦候选 → 宽容异邦（融合）
+            self.for_each_agent_near(x, y, 2, |s, bj| {
+                let b = &s.agents[bj];
+                if b.alive && b.id != id && b.partner == 0
+                    && b.age >= crate::behavior::ADULT_AGE
+                    && b.female != female {
+                    cands.push(bj);
+                }
+            });
         }
+        let found = if cands.is_empty() { None } else { Some(cands[self.rng.int(cands.len())]) };
         if let Some(bj) = found {
             let bid = self.agents[bj].id;
             self.agents[ai].partner = bid;
@@ -321,22 +328,17 @@ impl Sim {
     }
 
     fn kin_count_within(&self, ai: usize, r: i32) -> usize {
-        let a = &self.agents[ai];
-        let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
+        let (id, x, y) = {
+            let a = &self.agents[ai];
+            (a.id, a.x.floor() as i32, a.y.floor() as i32)
+        };
         let mut n = 0;
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id {
-                continue;
-            }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
-            if is_kin && (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= r {
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            let b = &s.agents[bi];
+            if b.id != id && s.is_kin_pair(&s.agents[ai], b) {
                 n += 1;
             }
-        }
+        });
         n
     }
 
