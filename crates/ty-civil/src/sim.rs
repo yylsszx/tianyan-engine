@@ -1,12 +1,13 @@
-//! 天演总编排：世界 → 部族 → 纯涌现演化循环。
+//! 天演总编排：世界 → 部族 → 纯涌现演化循环（The Human Box 行为管线）。
 
 use crate::agent::Agent;
+use crate::behavior::{Customs, Wolf};
 use crate::chronicle::Event;
 use crate::civ::Civ;
 use crate::culture::{INV, INV_NAMES};
 use crate::metrics::{push_ring, LossSample, Stats, RING};
 use crate::settle::{Settlement, BUILDING_AT, BUILDING_NAMES, B_SHRINE};
-use crate::{ERA_NAMES, MAX_CIV, N_ACT, N_CONT, OBS_DIM, wellbeing};
+use crate::{ERA_NAMES, MAX_CIV};
 use serde::{Deserialize, Serialize};
 use ty_core::config::Config;
 use ty_core::mathf;
@@ -29,6 +30,16 @@ pub struct Sim {
     pub sowner: Vec<u16>,
     /// 每格声称强度。
     pub claim: Vec<f32>,
+    /// 每格可食肥度（0..1，食源被吃尽而复生）。
+    pub food: Vec<f32>,
+    /// 每格险度（狼袭/战乱记忆，渐衰）。
+    pub danger: Vec<f32>,
+    /// 每格庇护值（筑居而成，夜眠恢复之源）。
+    pub shelter: Vec<f32>,
+    /// 每格墓冢（0/1）。
+    pub grave: Vec<u8>,
+    /// 狼群。
+    pub wolves: Vec<Wolf>,
     pub events: Vec<Event>,
     /// 贸易边（渲染神经突触网）。
     pub trade_edges: Vec<(u32, u32)>,
@@ -48,6 +59,11 @@ impl Sim {
     pub fn new(cfg: Config) -> Sim {
         let world = World::gen(&cfg.world, cfg.seed);
         let n = (world.w * world.h) as usize;
+        let food: Vec<f32> = world
+            .res
+            .iter()
+            .map(|r| if r[4] > 0.35 { (r[4] * 1.1).min(1.0) } else { 0.0 })
+            .collect();
         let mut sim = Sim {
             rng: Rng::new(cfg.seed ^ 0xB5AD1DEA),
             name_rng: Rng::new(cfg.seed ^ 0x5EED0001),
@@ -59,6 +75,11 @@ impl Sim {
             territory: vec![0; n],
             sowner: vec![0; n],
             claim: vec![0.0; n],
+            food,
+            danger: vec![0.0; n],
+            shelter: vec![0.0; n],
+            grave: vec![0; n],
+            wolves: Vec::new(),
             events: Vec::new(),
             trade_edges: Vec::new(),
             stats: Stats::default(),
@@ -71,6 +92,7 @@ impl Sim {
             cfg,
         };
         sim.init_tribes();
+        sim.init_wolves();
         sim.rebuild_near_grid();
         sim.recount_pop();
         sim.sample_metrics();
@@ -121,13 +143,6 @@ impl Sim {
             for k in culture.iter_mut() {
                 *k = 0.15 + self.rng.f01() * 0.3;
             }
-            let brain = AcNet::new(
-                OBS_DIM,
-                &[self.cfg.nn.hid1, self.cfg.nn.hid2],
-                N_ACT,
-                N_CONT,
-                &mut self.rng,
-            );
             let civ_net = AcNet::new(
                 self.cfg.nn.civ_in,
                 &[self.cfg.nn.civ_hid],
@@ -148,7 +163,6 @@ impl Sim {
                 civ_idx as u32,
                 civ_idx as u8,
                 culture,
-                brain,
                 civ_net,
                 hp,
                 &mut self.name_rng,
@@ -179,7 +193,8 @@ impl Sim {
             s.cells.push(cell);
             let i = cell as usize;
             self.territory[i] = civ_idx as u16 + 1;
-            self.sowner[i] = 1;
+            // 关键修复：各初始邑须挂己号（此前硬编码 1 → 七邑永无领土，文明无从兴起）
+            self.sowner[i] = self.settles.len() as u16 + 1;
             self.claim[i] = 0.5;
             let sid = self.settles.len();
             self.settles.push(s);
@@ -198,29 +213,59 @@ impl Sim {
                 name,
                 biome
             );
-            // 民
+            // 民（The Human Box 个体：秉性/手艺/Q 心灵）
             for _ in 0..self.cfg.sim.agents_per_tribe {
                 let px = x as f32 + self.rng.range(-3.0, 3.0);
                 let py = y as f32 + self.rng.range(-3.0, 3.0);
-                let mut brain = self.civs[civ_idx].brain.clone();
-                brain.perturb(&mut self.rng, 0.05);
+                let traits = crate::behavior::Traits::roll(&mut self.rng);
                 let id = self.next_agent_id;
                 self.next_agent_id += 1;
+                let max_age =
+                    (4000.0 + traits.resilience * 5000.0) * self.rng.range(0.85, 1.25);
                 self.agents.push(Agent {
                     id,
                     civ: civ_idx as u16,
                     alive: true,
+                    female: self.rng.f01() < 0.5,
                     x: px,
                     y: py,
-                    needs: [0.5, 0.5, 0.5, 0.3, 0.3],
+                    age: self.rng.range(0.0, 400.0),
+                    max_age,
+                    energy: 0.8,
+                    hydration: 0.8,
                     health: 1.0,
-                    age: self.rng.range(0.0, 60.0),
-                    brain,
-                    last_act: 0,
+                    sleep_debt: 0.0,
+                    infection: 0.0,
+                    fear: 0.2,
+                    needs: [0.4, 0.2, 0.2],
+                    traits,
+                    skills: [0.0; 6],
+                    mind: crate::behavior::Mind::default(),
+                    memories: crate::behavior::memory::Memories::default(),
+                    dread: 0,
+                    partner: 0,
+                    mother: 0,
+                    father: 0,
+                    children: Vec::new(),
+                    friends: Vec::new(),
+                    pregnant: 0,
+                    birth_cd: self.rng.int(400) as u32,
+                    attracted_to: 0,
+                    inv_food: 0.0,
+                    inv_water: 2,
+                    inv_wood: 0,
+                    inv_stone: 0,
                     home: -1,
-                    carry: 0.0,
-                    well_prev: 0.0,
-                    life_roll: self.rng.range(0.85, 1.25),
+                    home_tile: -1,
+                    last_act: 0,
+                    thought: crate::behavior::ThoughtBuf::default(),
+                    awake: true,
+                    grief_ticks: 0,
+                    joy_ticks: 0,
+                    loneliness: self.rng.range(0.1, 0.3),
+                    vx: 0.0,
+                    vy: 0.0,
+                    work_plan: None,
                 });
             }
         }
@@ -319,7 +364,6 @@ impl Sim {
             0.0
         };
         let crowd = (self.cell_count[ci] as f32 / 4.0).min(1.0);
-        // 归巢方向（带符号）：网络可据此学会归返
         let (dxh, dyh) = if sid >= 0 {
             let s = &self.settles[sid as usize];
             let dx = (s.x as f32 - a.x) / 16.0;
@@ -328,12 +372,12 @@ impl Sim {
         } else {
             (0.0, 0.0)
         };
-        let mut obs = vec![0.0f32; OBS_DIM];
-        obs[0] = a.needs[0];
-        obs[1] = a.needs[1];
-        obs[2] = a.needs[2];
-        obs[3] = a.needs[3];
-        obs[4] = a.needs[4];
+        let mut obs = vec![0.0f32; 14];
+        obs[0] = a.energy;
+        obs[1] = a.hydration;
+        obs[2] = a.needs[0];
+        obs[3] = a.needs[1];
+        obs[4] = a.needs[2];
         obs[5] = a.health.min(1.0);
         obs[6] = self.world.res[ci][4]; // 土（食）
         obs[7] = self.world.res[ci][2]; // 水
@@ -342,7 +386,7 @@ impl Sim {
         obs[10] = dyh;
         obs[11] = threat;
         obs[12] = crowd;
-        obs[13] = (a.carry / 3.0).min(1.0);
+        obs[13] = (a.inv_food / 2.0).min(1.0);
         for v in obs.iter_mut() {
             if v.is_finite() {
                 *v = v.clamp(-1.0, 1.0);
@@ -351,7 +395,7 @@ impl Sim {
         obs
     }
 
-    // —— 主循环 ——
+    // —— 主循环（The Human Box 管线：世界 → 聚落 → 民十段 → 狼 → 领土 → 邦国 → 战）——
 
     pub fn step(&mut self) {
         self.tick += 1;
@@ -370,8 +414,9 @@ impl Sim {
         }
         self.settle_tick();
         self.agent_tick();
+        self.wolves_tick();
         self.recount_pop();
-        self.births();
+        self.world_tick();
         self.territory_tick();
         self.civ_tick();
         self.war_tick();
@@ -379,14 +424,37 @@ impl Sim {
             self.train_pass();
         }
         if self.tick % self.cfg.nn.sync_every == 0 {
-            self.culture_sync();
+            self.customs_pass();
         }
         if self.tick % 4 == 0 {
             self.sample_metrics();
         }
     }
 
+    /// 世界微循环：食源复生、险度衰减、墓草。
+    fn world_tick(&mut self) {
+        if self.tick % 4 == 0 {
+            // 食源复生（向生物肥力上限）
+            let n = self.food.len();
+            for i in 0..n {
+                let cap = (self.world.res[i][4] * 1.1).min(1.0);
+                if self.food[i] < cap {
+                    self.food[i] = (self.food[i] + 0.0016).min(cap);
+                }
+            }
+        }
+        if self.tick % 2 == 0 {
+            let n = self.danger.len();
+            let d = 0.995f32.powi(2);
+            for v in self.danger.iter_mut().take(n) {
+                *v *= d;
+            }
+        }
+    }
+
     // —— 民的一日 ——
+
+    // —— 民的一日（The Human Box 十段管线，休眠者仅体液） ——
 
     fn agent_tick(&mut self) {
         let n_agents = self.agents.len();
@@ -394,398 +462,131 @@ impl Sim {
             if !self.agents[ai].alive {
                 continue;
             }
-            // 需求衰减与健康
-            let (hregen, mdecay) = {
-                let civ_idx = self.agents[ai].civ as usize;
-                let fx = &self.civs[civ_idx].fx;
-                (fx.health, fx.meaning_decay)
-            };
-            {
-                let a = &mut self.agents[ai];
-                a.age += 1.0;
-                a.needs[0] -= self.cfg.sim.metabolism;
-                a.needs[1] -= 0.010;
-                a.needs[2] -= 0.006;
-                a.needs[3] -= 0.006;
-                a.needs[4] -= 0.007 * mdecay;
-                for k in a.needs.iter_mut() {
-                    if *k < 0.0 {
-                        *k = 0.0;
-                    }
-                }
-                let avg = (a.needs[0] + a.needs[1] + a.needs[2] + a.needs[3] + a.needs[4]) / 5.0;
-                if a.needs[0] < 0.02 {
-                    a.health -= 0.06;
-                } else if a.needs[0] > 0.5 && avg > 0.45 {
-                    a.health = (a.health + 0.012 * hregen).min(1.0);
-                }
-            }
-            // 死亡（终局转移，真实强化信号）
-            let dying = {
+            // ① setup：年齿
+            self.agents[ai].age += 1.0;
+
+            // ② vitals：体液（全部存活者每 tick 计）
+            self.vitals_tick(ai);
+
+            // ③ 醒来判定（THB awake triggers）
+            let (x, y) = {
                 let a = &self.agents[ai];
-                a.health <= 0.0 || a.age > self.cfg.sim.lifespan * a.life_roll
+                (a.x.floor() as i32, a.y.floor() as i32)
             };
-            if dying {
-                let obs = self.build_obs(ai);
-                let civ_us = self.agents[ai].civ as usize;
-                self.civs[civ_us].replay.push(Trans {
-                    obs: obs.clone(),
-                    act: self.agents[ai].last_act as usize,
-                    cont: vec![],
-                    logp: 0.0,
-                    rew: -2.0,
-                    next: obs,
-                    done: 1.0,
-                });
-                self.agents[ai].alive = false;
-                continue;
+            let wolf_d = self.nearest_wolf_dist(x, y);
+            let t_day = self.tick % crate::behavior::DAY;
+            let evening = t_day >= crate::behavior::EVENING_FROM && t_day < crate::behavior::EVENING_TO;
+            let awake = {
+                let a = &self.agents[ai];
+                a.energy < 0.35
+                    || a.hydration < 0.35
+                    || a.health < 0.6
+                    || a.infection > 0.3
+                    || a.mind.intent.is_some()
+                    || wolf_d >= 0 && wolf_d < 14
+                    || self.civs[a.civ as usize].at_war() && self.enemy_near(x.max(0) as u32, y.max(0) as u32, a.civ)
+                    || (self.tick + a.id) % self.cfg.behav.rota == 0
+                    || a.pregnant > 0
+                    || evening
+            };
+            self.agents[ai].awake = awake;
+
+            // ④ 记忆衰减（醒者）
+            if awake {
+                let m = &mut self.agents[ai].memories;
+                m.decay();
             }
-            // 观测 → 大脑 → 动作
-            let obs = self.build_obs(ai);
-            let out = self.agents[ai].brain.act(&obs, &mut self.rng);
-            let rew = self.exec_act(ai, out.a, &out.cont);
-            // 移动（连续动作）
-            {
-                let spd = self.cfg.sim.move_speed;
-                let (ox, oy) = (self.agents[ai].x, self.agents[ai].y);
-                let mut nx = ox + out.cont[0] * spd + (self.rng.f01() - 0.5) * 0.3;
-                let mut ny = oy + out.cont[1] * spd + (self.rng.f01() - 0.5) * 0.3;
-                nx = nx.clamp(0.5, (self.world.w - 1) as f32 - 0.5);
-                ny = ny.clamp(0.5, (self.world.h - 1) as f32 - 0.5);
-                if self.world.passable(self.cell_idx_f(nx, ny)) {
-                    self.agents[ai].x = nx;
-                    self.agents[ai].y = ny;
-                } else if self.world.passable(self.cell_idx_f(nx, oy)) {
-                    self.agents[ai].x = nx;
-                    if self.world.passable(self.cell_idx_f(nx, ny)) {
-                        self.agents[ai].y = ny;
-                    }
-                } else if self.world.passable(self.cell_idx_f(ox, ny)) {
-                    self.agents[ai].y = ny;
+
+            // ⑤ decide + act（醒者）：先结算上笔 Q，再走级联
+            if awake {
+                self.q_settle(ai, wolf_d);
+                let (act, thought) = self.choose(ai, wolf_d);
+                let key = self.perception_key(ai, wolf_d >= 0 && wolf_d < 6);
+                {
+                    let a = &mut self.agents[ai];
+                    a.mind.last_key = key;
+                    a.mind.last_a = act;
+                    a.thought.set(&thought);
                 }
+                self.exec_action(ai, act);
             }
-            // 归属聚落
-            {
+
+            // ⑥ bonds/social（醒者）
+            if awake {
+                self.social_tick(ai);
+            }
+
+            // ⑦ pairing / pregnancy（醒者 + 孕者恒醒）
+            if awake {
+                self.courtship_tick(ai);
+                self.pairing_tick(ai);
+                self.cooldown_tick(ai);
+            }
+            self.pregnancy_tick(ai);
+            if self.agents[ai].pregnant > 0 && !awake {
+                // 孕者补一次社交（哺育）
+                self.nurse_tick(ai);
+            }
+
+            // ⑧ 归属聚落（醒者每 16 tick 或无家者每 tick）
+            if awake && (self.tick + ai as u32) % 16 == 0 || self.agents[ai].home < 0 {
                 let cx = self.agents[ai].x.max(0.0).floor() as u32;
                 let cy = self.agents[ai].y.max(0.0).floor() as u32;
                 let (sid, sdist) = self.near_settle_at(cx, cy);
                 if sid >= 0 && sdist <= 8.0 {
                     self.agents[ai].home = sid;
-                } else {
+                } else if self.agents[ai].home_tile < 0 {
                     self.agents[ai].home = -1;
                 }
             }
-            // 幸福度差分奖励
-            let well_now = wellbeing(&self.agents[ai].needs);
-            let r = rew + (well_now - self.agents[ai].well_prev) * 2.0;
-            self.agents[ai].well_prev = well_now;
-            self.agents[ai].last_act = out.a as u8;
-            let next = self.build_obs(ai);
-            let civ_us = self.agents[ai].civ as usize;
-            self.civs[civ_us].replay.push(Trans {
-                obs,
-                act: out.a,
-                cont: out.cont.clone(),
-                logp: out.logp,
-                rew: r,
-                next,
-                done: 0.0,
-            });
+
+            // ⑨ mortality：死亡（终局 Q 更新由 mortality_tick 内完成）
+            if self.tick % 2 == 0 || self.agents[ai].health < 0.2 {
+                self.mortality_tick(ai);
+            }
+
+            // ⑩ 指迹（供渲染层心声与轨迹）
+            // （thought 已在 ⑤ 内联更新）
         }
     }
 
-    fn home_focus(&self, ai: usize) -> [f32; 4] {
-        let h = self.agents[ai].home;
-        if h >= 0 {
-            self.settles[h as usize].focus
-        } else {
-            [1.0; 4]
-        }
-    }
-
-    fn exec_act(&mut self, ai: usize, act: usize, cont: &[f32]) -> f32 {
-        let civ_idx = self.agents[ai].civ as usize;
-        let x = self.agents[ai].x.max(0.0).floor() as u32;
-        let y = self.agents[ai].y.max(0.0).floor() as u32;
-        let ci = self.world.idx(x, y);
-        match act {
-            0 => {
-                // 觅食
-                let food_mult = self.civs[civ_idx].fx.food;
-                let focus = self.home_focus(ai);
-                let gain = self.world.res[ci][4] * 0.5 * food_mult * focus[0];
-                let a = &mut self.agents[ai];
-                a.needs[0] = (a.needs[0] + gain * 0.7).min(1.0);
-                a.carry = (a.carry + gain * 0.3).min(3.0);
-                gain * 1.8
-            }
-            1 => {
-                // 汲水
-                let gain = self.world.res[ci][2] * 0.5;
-                let a = &mut self.agents[ai];
-                a.needs[1] = (a.needs[1] + 0.03).min(1.0);
-                a.health = (a.health + 0.01 * self.civs[civ_idx].fx.health).min(1.0);
-                0.15 * gain
-            }
-            2 => {
-                // 筑居：远方立邑，或归家营建
-                if self.agents[ai].carry >= 2.2 {
-                    self.try_found_settle(ai)
-                } else if self.agents[ai].home >= 0 {
-                    self.deposit(ai)
-                } else {
-                    -0.08
-                }
-            }
-            3 => {
-                // 迁徙（奖励=新地水土更好；远行而归巢亦有微酬）
-                let tx = (self.agents[ai].x + cont[0] * 2.0).max(0.0).floor() as u32;
-                let ty = (self.agents[ai].y + cont[1] * 2.0).max(0.0).floor() as u32;
-                let ni = self.world.idx(tx, ty);
-                let better =
-                    self.world.res[ni][4] + self.world.res[ni][2] * 0.5 > self.world.res[ci][4] + self.world.res[ci][2] * 0.5;
-                let mut r = 0.02 + if better { 0.08 } else { 0.0 };
-                let home = self.agents[ai].home;
-                if home >= 0 {
-                    let s = &self.settles[home as usize];
-                    let d0 = (s.x as f32 - self.agents[ai].x).abs()
-                        + (s.y as f32 - self.agents[ai].y).abs();
-                    let d1 = (s.x as f32 - tx as f32).abs() + (s.y as f32 - ty as f32).abs();
-                    if d0 > 6.0 && d1 < d0 {
-                        r += 0.06;
-                    }
-                }
-                r
-            }
-            4 => {
-                // 交易
-                if self.agents[ai].home >= 0 {
-                    self.deposit(ai)
-                } else {
-                    -0.05
-                }
-            }
-            5 => {
-                // 礼祀（在邑倍之，野祭亦可安魂）
-                let home = self.agents[ai].home;
-                let shrine = home >= 0
-                    && self.settles[home as usize].buildings & B_SHRINE != 0;
-                if home >= 0 {
-                    let m = if shrine { 0.09 } else { 0.05 };
-                    {
-                        let a = &mut self.agents[ai];
-                        a.needs[4] = (a.needs[4] + m).min(1.0);
-                        a.needs[2] = (a.needs[2] + 0.03).min(1.0);
-                    }
-                    self.settles[home as usize].culture[3] += 0.004;
-                    if shrine { 0.14 } else { 0.07 }
-                } else {
-                    let a = &mut self.agents[ai];
-                    a.needs[4] = (a.needs[4] + 0.03).min(1.0);
-                    a.needs[2] = (a.needs[2] + 0.01).min(1.0);
-                    0.05
-                }
-            }
-            6 => {
-                // 探赜
-                let a = &mut self.agents[ai];
-                a.needs[4] = (a.needs[4] + 0.015).min(1.0);
-                a.needs[3] = (a.needs[3] + 0.02).min(1.0);
-                0.06 + self.rng.f01() * 0.05
-            }
-            _ => {
-                // 戍守
-                let a = &mut self.agents[ai];
-                a.needs[1] = (a.needs[1] + 0.08).min(1.0);
-                let home = a.home;
-                if home >= 0 {
-                    let s = &mut self.settles[home as usize];
-                    s.defense = (s.defense + 0.02).min(4.0);
-                    s.culture[0] += 0.003;
-                }
-                if self.civs[civ_idx].at_war() {
-                    0.3
-                } else {
-                    0.03
-                }
-            }
-        }
-    }
-
-    /// 投放/营建（交易与筑居共用）。
-    fn deposit(&mut self, ai: usize) -> f32 {
-        let home = self.agents[ai].home as usize;
-        let carry = self.agents[ai].carry;
-        let y = self.year();
-        {
-            let a = &mut self.agents[ai];
-            a.needs[2] = (a.needs[2] + 0.06).min(1.0);
-            a.needs[3] = (a.needs[3] + 0.03).min(1.0);
-            a.carry = 0.0;
-        }
-        let mut unlock: Option<u16> = None;
-        let (name, sx, sy, civ) = {
-            let s = &mut self.settles[home];
-            s.stock[4] += carry * 0.8;
-            s.wealth += carry * 0.4;
-            s.deposits += carry;
-            for k in 0..6u16 {
-                if s.deposits >= BUILDING_AT[k as usize] && s.buildings & (1 << k) == 0 {
-                    s.buildings |= 1 << k;
-                    unlock = Some(k);
-                }
-            }
-            (s.name.clone(), s.x, s.y, s.civ)
-        };
-        if let Some(k) = unlock {
-            chronicle!(
-                self,
-                12,
-                1,
-                sx,
-                sy,
-                civ as i16,
-                "{} 年，{} 立{}。",
-                y,
-                name,
-                BUILDING_NAMES[k as usize]
-            );
-        }
-        0.12 + carry * 0.3
-    }
-
-    fn try_found_settle(&mut self, ai: usize) -> f32 {
-        let x = self.agents[ai].x.max(0.0).floor() as u32;
-        let y = self.agents[ai].y.max(0.0).floor() as u32;
-        let i = self.world.idx(x, y);
-        let (sid, dist) = self.near_settle_at(x, y);
-        if sid >= 0 && dist < 11.0 {
-            return -0.05;
-        }
-        if !(self.world.land[i]
-            && self.world.res[i][4] + self.world.res[i][2] > 0.75)
-        {
-            return -0.1;
-        }
-        let live_settles = self.settles.iter().filter(|s| s.alive).count();
-        if live_settles >= self.cfg.sim.settle_cap as usize {
-            return -0.1;
-        }
-        let civ_idx = self.agents[ai].civ as usize;
-        let culture = self.civs[civ_idx].culture;
-        let net = AcNet::new(
-            self.cfg.nn.settle_in,
-            &[self.cfg.nn.settle_hid],
-            4,
-            0,
-            &mut self.rng,
-        );
-        let taken: Vec<String> = self
-            .settles
-            .iter()
-            .filter(|s| s.alive)
-            .map(|s| s.name.clone())
-            .collect();
-        let mut s = Settlement::new(
-            self.settles.len() as u32,
-            civ_idx as u16,
-            x as u16,
-            y as u16,
-            &culture,
-            net,
-            &mut self.name_rng,
-            &taken,
-            self.tick,
-        );
-        s.cells.push(i as u32);
-        self.territory[i] = civ_idx as u16 + 1;
-        self.sowner[i] = self.settles.len() as u16 + 1;
-        self.claim[i] = 0.5;
-        let sid_new = self.settles.len() as u32;
-        self.settles.push(s);
-        self.civs[civ_idx].settle_ids.push(sid_new);
-        self.civs[civ_idx].terr += 1;
-        self.agents[ai].carry -= 2.2;
-        let name = self.settles[sid_new as usize].name.clone();
-        let cname = self.civs[civ_idx].name.clone();
-        let biome = self.world.biome_name(i);
-        let year = self.year();
-        chronicle!(
-            self,
-            1,
-            2,
-            x as u16,
-            y as u16,
-            civ_idx as i16,
-            "{} 年，{} 之民筑邑于{}，名曰{}。",
-            year,
-            cname,
-            biome,
-            name
-        );
-        2.2
-    }
-
-    fn births(&mut self) {
-        let cap = self.cfg.sim.agent_cap;
-        let mut alive = self.agents.iter().filter(|a| a.alive).count();
-        if alive >= cap as usize {
+    /// Q 结算：上笔 (key, act) 的 TD 更新（真实表格式强化学习）。
+    fn q_settle(&mut self, ai: usize, wolf_dist: i32) {
+        let key = self.agents[ai].mind.last_key.clone();
+        if key.is_empty() {
             return;
         }
-        let n_settles = self.settles.len();
-        for si in 0..n_settles {
-            if !self.settles[si].alive {
-                continue;
-            }
-            let civ_idx = self.settles[si].civ as usize;
-            if !self.civs[civ_idx].alive {
-                continue;
-            }
-            let s_pop = self.settles[si].pop;
-            if s_pop < 2 {
-                continue;
-            }
-            let food = self.settles[si].stock[4];
-            let need_food = s_pop as f32 * 0.08 + 0.5;
-            if food > need_food {
-                let surplus = ((food / need_food) - 1.0).min(1.0);
-                let rate = self.cfg.sim.fertility * s_pop as f32 * (0.5 + surplus);
-                let mut n = rate.floor() as u32;
-                if self.rng.chance(rate - n as f32) {
-                    n += 1;
-                }
-                n = n.min(3);
-                for _ in 0..n {
-                    if alive >= cap as usize {
-                        break;
-                    }
-                    alive += 1;
-                    let px = self.settles[si].x as f32 + self.rng.range(-2.0, 2.0);
-                    let py = self.settles[si].y as f32 + self.rng.range(-2.0, 2.0);
-                    let mut brain = self.civs[civ_idx].brain.clone();
-                    brain.perturb(&mut self.rng, self.cfg.nn.perturb);
-                    let id = self.next_agent_id;
-                    self.next_agent_id += 1;
-                    self.agents.push(Agent {
-                        id,
-                        civ: civ_idx as u16,
-                        alive: true,
-                        x: px,
-                        y: py,
-                        needs: [0.5, 0.5, 0.5, 0.3, 0.3],
-                        health: 1.0,
-                        age: 0.0,
-                        brain,
-                        last_act: 0,
-                        home: si as i32,
-                        carry: 0.0,
-                        well_prev: 0.0,
-                        life_roll: self.rng.range(0.85, 1.25),
-                    });
-                }
+        let la = self.agents[ai].mind.last_a as usize;
+        let next_key = self.perception_key(ai, wolf_dist >= 0 && wolf_dist < 6);
+        let best_next = self.agents[ai].mind.q.best_value(&next_key);
+        // 懒惰惩罚校准（THB calibrated laziness penalty）
+        let mut r = self.agents[ai].mind.pending_r;
+        if r > 0.0 && r < 0.006 {
+            r -= 0.006;
+        }
+        let alpha = (0.08 + self.agents[ai].traits.memory_strength * 0.14).clamp(0.08, 0.22);
+        let gamma = (0.82 + self.agents[ai].traits.curiosity * 0.12).clamp(0.82, 0.94);
+        let curiosity = self.agents[ai].traits.curiosity;
+        let first = {
+            let row = self.agents[ai].mind.q.row(&key);
+            row.map(|r| r.tried <= 1).unwrap_or(true)
+        };
+        let novelty = if first && r >= 0.0 {
+            0.004 + curiosity * 0.008
+        } else {
+            0.0
+        };
+        let td = r + novelty + gamma * best_next;
+        {
+            let mind = &mut self.agents[ai].mind;
+            let row = mind.q.row_mut(&key);
+            if la < row.q.len() {
+                row.q[la] += alpha * (td - row.q[la]);
             }
         }
+        self.agents[ai].mind.pending_r = 0.0;
     }
+
 
     pub fn recount_pop(&mut self) {
         for s in self.settles.iter_mut() {
@@ -824,7 +625,7 @@ impl Sim {
                     let soil = self.world.res[c as usize][4];
                     gain += soil;
                 }
-                gain *= 0.03 * focus0 * fx_food;
+                gain *= 0.05 * focus0 * fx_food;
                 self.settles[si].stock[4] = (self.settles[si].stock[4] + gain).min(60.0);
             }
             // 口粮
@@ -1173,7 +974,6 @@ impl Sim {
             }
             // 立国
             let culture = st.culture;
-            let brain = self.civs[ci].brain.clone();
             let civ_net = AcNet::new(
                 self.cfg.nn.civ_in,
                 &[self.cfg.nn.civ_hid],
@@ -1190,18 +990,23 @@ impl Sim {
                 color_used[c.color as usize] += 1;
             }
             let color = Civ::next_color(&color_used);
+            // 分歧：母邦民俗池带噪声遗传（神经分化 → 文化分化）
             let mut nc = Civ::new(
                 new_id as u32,
                 color,
                 culture,
-                brain,
                 civ_net,
                 hp,
                 &mut name_rng,
                 &taken,
                 self.tick,
             );
-            nc.brain.perturb(&mut self.rng, 0.06); // 分歧：神经与文化双重分化
+            nc.customs = self.civs[ci].customs.clone();
+            for (_, row) in nc.customs.pool.iter_mut() {
+                for v in row.iter_mut() {
+                    *v += (self.rng.f01() - 0.5) * 0.06;
+                }
+            }
             self.civs.push(nc);
             // 邑改宗
             let (sx, sy) = (st.x, st.y);
@@ -1291,52 +1096,41 @@ impl Sim {
         }
     }
 
-    // —— 联邦学习 ——
+    // —— 联邦学习（L1 落之识 / L2 邦国之魂：真实反向传播） ——
 
     fn train_pass(&mut self) {
-        let batch = self.cfg.nn.batch as usize;
-        let epochs = self.cfg.nn.epochs as usize;
         let n_civ = self.civs.len();
         for ci in 0..n_civ {
             if !self.civs[ci].alive {
                 continue;
             }
-            if self.civs[ci].replay.len() >= 16.min(batch) {
-                let hp = self.civs[ci].hp.clone();
-                let mut last = None;
-                for _ in 0..epochs {
-                    let b = self.civs[ci].replay.sample(&mut self.rng, batch);
-                    let st = self.civs[ci].brain.train(&b, &hp);
-                    last = Some(st);
-                }
-                if let Some(st) = last {
-                    self.civs[ci].train_stats = st.clone();
-                    if self.stats.losses.len() >= RING {
-                        self.stats.losses.remove(0);
-                    }
-                    self.stats.losses.push(LossSample {
-                        tick: self.tick,
-                        civ: ci as u16,
-                        pg: st.pg,
-                        v: st.v,
-                        wm: st.wm,
-                        ent: st.ent,
-                        gnorm: st.gnorm,
-                    });
-                }
-            }
-            // L1 / L2 训练（60 tick 一轮）
-            if self.tick % 60 == 1 {
+            // L1 / L2 训练（60 tick 一轮；60 ≡ 0 mod 12，与 train_pass 调用门相容）
+            if self.tick % 60 == 0 {
                 let ids = self.civs[ci].settle_ids.clone();
+                let mut pushed = false;
                 for s in ids {
-                    let st = &mut self.settles[s as usize];
-                    if !st.alive || st.replay.len() < 12 {
+                    let replay_len = self.settles[s as usize].replay.len();
+                    if !self.settles[s as usize].alive || replay_len < 12 {
                         continue;
                     }
                     let hp = Hp { lr: 0.01, gamma: 0.85, entropy: 0.01, v_coef: 0.5, wm_coef: 0.25, sigma: 0.5 };
+                    let mut last = None;
                     for _ in 0..2 {
-                        let b = st.replay.sample(&mut self.rng, 16);
-                        st.net.train(&b, &hp);
+                        let b = self.settles[s as usize].replay.sample(&mut self.rng, 16);
+                        let st = self.settles[s as usize].net.train(&b, &hp);
+                        last = Some(st);
+                    }
+                    if let Some(st) = last {
+                        self.stats.losses.push(LossSample {
+                            tick: self.tick,
+                            civ: ci as u16,
+                            pg: st.pg,
+                            v: st.v,
+                            wm: st.wm,
+                            ent: st.ent,
+                            gnorm: st.gnorm,
+                        });
+                        pushed = true;
                     }
                 }
                 if self.civs[ci].civ_replay.len() >= 12 {
@@ -1346,21 +1140,32 @@ impl Sim {
                         self.civs[ci].civ_net.train(&b, &hp);
                     }
                 }
+                if self.stats.losses.len() > RING {
+                    let overflow = self.stats.losses.len() - RING;
+                    self.stats.losses.drain(0..overflow);
+                }
+                let _ = pushed;
             }
         }
     }
 
-    /// 文化灌注：个体神经向文明脑收敛（L0 联邦下渗）。
-    pub fn culture_sync(&mut self) {
-        let alpha = self.cfg.nn.sync_alpha;
+    /// L0 民俗联邦：个体 Q 自下而上汇聚，民俗自上而下扩散（THB tribal customs）。
+    pub fn customs_pass(&mut self) {
         for ci in 0..self.civs.len() {
             if !self.civs[ci].alive {
                 continue;
             }
-            let brain = self.civs[ci].brain.clone();
+            let members: Vec<&crate::behavior::Mind> = self
+                .agents
+                .iter()
+                .filter(|a| a.alive && a.civ as usize == ci)
+                .map(|a| &a.mind)
+                .collect();
+            self.civs[ci].customs.pool_from(&members);
+            let customs = self.civs[ci].customs.clone();
             for a in self.agents.iter_mut() {
                 if a.alive && a.civ as usize == ci {
-                    a.brain.lerp_from(&brain, alpha);
+                    customs.diffuse(&mut a.mind);
                 }
             }
         }
@@ -1375,7 +1180,7 @@ impl Sim {
         for a in self.agents.iter() {
             if a.alive {
                 pop += 1;
-                well += wellbeing(&a.needs);
+                well += crate::wellbeing(a);
                 well_n += 1;
             }
         }
@@ -1486,8 +1291,7 @@ impl Sim {
         self.era = era;
     }
 
-    /// 状态指纹（研究复现校验）。
-    pub fn fingerprint(&self) -> u64 {
+pub fn fingerprint(&self) -> u64 {
         let mut parts = vec![
             self.tick as f32,
             self.stats.pop as f32,
@@ -1496,36 +1300,67 @@ impl Sim {
         ];
         let claim_sum: f32 = self.claim.iter().sum();
         let wealth: f32 = self.settles.iter().filter(|s| s.alive).map(|s| s.wealth).sum();
+        let food_sum: f32 = self.food.iter().sum();
+        let wolves = self.wolves.len() as f32;
         parts.push(claim_sum);
         parts.push(wealth);
+        parts.push(food_sum);
+        parts.push(wolves);
         ty_core::fingerprint(&parts)
     }
 
-    // —— 存档 ——
+    // —— 存档（v2：体液/秉性/血缘/孕产；Q 心灵由反射级联保底，重载后自然复学）——
 
     pub fn save_json(&self) -> String {
         let sv = SaveV1 {
-            version: 1,
+            version: 2,
             tick: self.tick,
             cfg: self.cfg.clone(),
             territory: self.territory.clone(),
             claim: self.claim.clone(),
             sowner: self.sowner.clone(),
+            shelter: self.shelter.clone(),
+            grave: self.grave.clone(),
+            food: self.food.clone(),
+            wolves: self
+                .wolves
+                .iter()
+                .map(|w| WolfSave { x: w.x, y: w.y, hp: w.hp, cd: w.cd })
+                .collect(),
             agents: self
                 .agents
                 .iter()
                 .map(|a| AgentSave {
+                    id: a.id,
                     civ: a.civ,
+                    female: a.female,
                     x: a.x,
                     y: a.y,
-                    needs: a.needs,
-                    health: a.health,
                     age: a.age,
-                    last_act: a.last_act,
+                    max_age: a.max_age,
+                    energy: a.energy,
+                    hydration: a.hydration,
+                    health: a.health,
+                    sleep_debt: a.sleep_debt,
+                    infection: a.infection,
+                    fear: a.fear,
+                    needs: a.needs,
+                    traits: a.traits.clone(),
+                    skills: a.skills,
+                    partner: a.partner,
+                    mother: a.mother,
+                    father: a.father,
+                    children: a.children.clone(),
+                    pregnant: a.pregnant,
+                    birth_cd: a.birth_cd,
+                    inv_food: a.inv_food,
+                    inv_water: a.inv_water,
+                    inv_wood: a.inv_wood,
+                    inv_stone: a.inv_stone,
                     home: a.home,
-                    carry: a.carry,
-                    well_prev: a.well_prev,
-                    life_roll: a.life_roll,
+                    home_tile: a.home_tile,
+                    last_act: a.last_act,
+                    alive: a.alive,
                 })
                 .collect(),
             settles: self
@@ -1559,7 +1394,6 @@ impl Sim {
                     name: c.name.clone(),
                     color: c.color,
                     culture: c.culture,
-                    brain: c.brain.export_params(),
                     civ_net: c.civ_net.export_params(),
                     tech_mask: c.tech_mask,
                     tech_list: c.tech_list.clone(),
@@ -1574,6 +1408,12 @@ impl Sim {
                     terr: c.terr,
                     wars_fought: c.wars_fought,
                     last_innov: c.last_innov,
+                    customs: c
+                        .customs
+                        .pool
+                        .iter()
+                        .map(|(k, v)| QRowSave { key: k.clone(), q: v.clone() })
+                        .collect(),
                 })
                 .collect(),
             events: self.events.clone(),
@@ -1592,11 +1432,28 @@ impl Sim {
 
     pub fn load_json(text: &str) -> Result<Sim, String> {
         let sv: SaveV1 = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if sv.version < 2 {
+            return Err("存档版本过旧（v1 神经民档不兼容行为层 v2）".into());
+        }
         let mut sim = Sim::new(sv.cfg.clone());
         sim.tick = sv.tick;
         sim.territory = sv.territory;
         sim.claim = sv.claim;
         sim.sowner = sv.sowner;
+        if sv.shelter.len() == sim.shelter.len() {
+            sim.shelter = sv.shelter;
+        }
+        if sv.grave.len() == sim.grave.len() {
+            sim.grave = sv.grave;
+        }
+        if sv.food.len() == sim.food.len() {
+            sim.food = sv.food;
+        }
+        sim.wolves = sv
+            .wolves
+            .into_iter()
+            .map(|w| crate::behavior::Wolf { x: w.x, y: w.y, hp: w.hp, cd: w.cd })
+            .collect();
         sim.events = sv.events;
         sim.stats.hist_pop = sv.hist_pop;
         sim.stats.hist_civ = sv.hist_civ;
@@ -1617,13 +1474,6 @@ impl Sim {
                 0,
                 &mut sim.rng,
             );
-            let brain = AcNet::new(
-                OBS_DIM,
-                &[sim.cfg.nn.hid1, sim.cfg.nn.hid2],
-                N_ACT,
-                N_CONT,
-                &mut sim.rng,
-            );
             let hp = Hp {
                 lr: sim.cfg.nn.lr,
                 gamma: sim.cfg.nn.gamma,
@@ -1636,7 +1486,6 @@ impl Sim {
                 i as u32,
                 cs.color,
                 cs.culture,
-                brain,
                 civ_net,
                 hp,
                 &mut sim.name_rng,
@@ -1644,7 +1493,6 @@ impl Sim {
                 cs.founded,
             );
             civ.name = cs.name.clone();
-            civ.brain.import_params(&cs.brain);
             civ.civ_net.import_params(&cs.civ_net);
             civ.tech_mask = cs.tech_mask;
             civ.tech_list = cs.tech_list.clone();
@@ -1659,6 +1507,9 @@ impl Sim {
             civ.terr = cs.terr;
             civ.wars_fought = cs.wars_fought;
             civ.last_innov = cs.last_innov;
+            for row in &cs.customs {
+                civ.customs.pool.insert(row.key.clone(), row.q.clone());
+            }
             civ.refresh_tech();
             sim.civs.push(civ);
         }
@@ -1705,27 +1556,115 @@ impl Sim {
             s.focus = ss.focus;
             sim.settles.push(s);
         }
-        // 恢复民（大脑由文明脑 + 确定性扰动重建）
-        for (i, asv) in sv.agents.iter().enumerate() {
+        // 恢复民（Q 心灵不序列化：反射级联保底，重载后自然复学）
+        for asv in sv.agents.iter() {
             let civ_idx = asv.civ as usize;
-            let mut brain = sim.civs[civ_idx].brain.clone();
-            let mut r = Rng::new(sv.cfg.seed ^ (i as u64).wrapping_mul(2654435761));
-            brain.perturb(&mut r, sim.cfg.nn.perturb * 2.0);
+            let mut traits = asv.traits.clone();
+            if civ_idx < sim.civs.len() {
+                // 民俗池注一行作初始心识
+                if let Some(row) = sim.civs[civ_idx].customs.pool.values().next() {
+                    let mut mind = crate::behavior::Mind::default();
+                    if let Some(k) = sim.civs[civ_idx].customs.pool.keys().next() {
+                        let m = mind.q.row_mut(k);
+                        for (i, v) in row.iter().enumerate() {
+                            if i < m.q.len() {
+                                m.q[i] = *v;
+                            }
+                        }
+                        sim.agents.push(Agent {
+                            id: asv.id,
+                            civ: asv.civ,
+                            alive: asv.alive,
+                            female: asv.female,
+                            x: asv.x,
+                            y: asv.y,
+                            age: asv.age,
+                            max_age: asv.max_age,
+                            energy: asv.energy,
+                            hydration: asv.hydration,
+                            health: asv.health,
+                            sleep_debt: asv.sleep_debt,
+                            infection: asv.infection,
+                            fear: asv.fear,
+                            needs: asv.needs,
+                            traits,
+                            skills: asv.skills,
+                            mind,
+                            memories: crate::behavior::memory::Memories::default(),
+                            dread: 0,
+                            partner: asv.partner,
+                            mother: asv.mother,
+                            father: asv.father,
+                            children: asv.children.clone(),
+                            friends: Vec::new(),
+                            pregnant: asv.pregnant,
+                            birth_cd: asv.birth_cd,
+                            attracted_to: 0,
+                            inv_food: asv.inv_food,
+                            inv_water: asv.inv_water,
+                            inv_wood: asv.inv_wood,
+                            inv_stone: asv.inv_stone,
+                            home: asv.home,
+                            home_tile: asv.home_tile,
+                            last_act: asv.last_act,
+                            thought: crate::behavior::ThoughtBuf::default(),
+                            awake: false,
+                            grief_ticks: 0,
+                            joy_ticks: 0,
+                            loneliness: 0.2,
+                            vx: 0.0,
+                            vy: 0.0,
+                            work_plan: None,
+                        });
+                        continue;
+                    }
+                }
+            }
+            traits = traits;
             sim.agents.push(Agent {
-                id: i as u32,
+                id: asv.id,
                 civ: asv.civ,
-                alive: asv.health > 0.0,
+                alive: asv.alive,
+                female: asv.female,
                 x: asv.x,
                 y: asv.y,
-                needs: asv.needs,
-                health: asv.health,
                 age: asv.age,
-                brain,
-                last_act: asv.last_act,
+                max_age: asv.max_age,
+                energy: asv.energy,
+                hydration: asv.hydration,
+                health: asv.health,
+                sleep_debt: asv.sleep_debt,
+                infection: asv.infection,
+                fear: asv.fear,
+                needs: asv.needs,
+                traits,
+                skills: asv.skills,
+                mind: crate::behavior::Mind::default(),
+                memories: crate::behavior::memory::Memories::default(),
+                dread: 0,
+                partner: asv.partner,
+                mother: asv.mother,
+                father: asv.father,
+                children: asv.children.clone(),
+                friends: Vec::new(),
+                pregnant: asv.pregnant,
+                birth_cd: asv.birth_cd,
+                attracted_to: 0,
+                inv_food: asv.inv_food,
+                inv_water: asv.inv_water,
+                inv_wood: asv.inv_wood,
+                inv_stone: asv.inv_stone,
                 home: asv.home,
-                carry: asv.carry,
-                well_prev: asv.well_prev,
-                life_roll: asv.life_roll,
+                home_tile: asv.home_tile,
+                last_act: asv.last_act,
+                thought: crate::behavior::ThoughtBuf::default(),
+                awake: false,
+                grief_ticks: 0,
+                joy_ticks: 0,
+                loneliness: 0.2,
+                vx: 0.0,
+                vy: 0.0,
+                work_plan: None,
             });
         }
         sim.rebuild_near_grid();
@@ -1737,18 +1676,51 @@ impl Sim {
 // —— 存档结构 ——
 
 #[derive(Serialize, Deserialize)]
-struct AgentSave {
-    civ: u16,
+struct WolfSave {
     x: f32,
     y: f32,
-    needs: [f32; 5],
-    health: f32,
+    hp: f32,
+    cd: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct QRowSave {
+    key: String,
+    q: Vec<f32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AgentSave {
+    id: u32,
+    civ: u16,
+    female: bool,
+    x: f32,
+    y: f32,
     age: f32,
-    last_act: u8,
+    max_age: f32,
+    energy: f32,
+    hydration: f32,
+    health: f32,
+    sleep_debt: f32,
+    infection: f32,
+    fear: f32,
+    needs: [f32; 3],
+    traits: crate::behavior::Traits,
+    skills: [f32; 6],
+    partner: u32,
+    mother: u32,
+    father: u32,
+    children: Vec<u32>,
+    pregnant: u32,
+    birth_cd: u32,
+    inv_food: f32,
+    inv_water: u8,
+    inv_wood: u8,
+    inv_stone: u8,
     home: i32,
-    carry: f32,
-    well_prev: f32,
-    life_roll: f32,
+    home_tile: i32,
+    last_act: u8,
+    alive: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1778,7 +1750,6 @@ struct CivSave {
     name: String,
     color: u8,
     culture: [f32; 6],
-    brain: Vec<f32>,
     civ_net: Vec<f32>,
     tech_mask: u64,
     tech_list: Vec<u8>,
@@ -1793,6 +1764,7 @@ struct CivSave {
     terr: u32,
     wars_fought: u32,
     last_innov: u32,
+    customs: Vec<QRowSave>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1803,6 +1775,10 @@ struct SaveV1 {
     territory: Vec<u16>,
     claim: Vec<f32>,
     sowner: Vec<u16>,
+    shelter: Vec<f32>,
+    grave: Vec<u8>,
+    food: Vec<f32>,
+    wolves: Vec<WolfSave>,
     agents: Vec<AgentSave>,
     settles: Vec<SettleSave>,
     civs: Vec<CivSave>,
@@ -1835,6 +1811,23 @@ mod tests {
     }
 
     #[test]
+    fn test_thoughts_and_intents() {
+        let mut sim = Sim::new(Config::default());
+        for _ in 0..400 {
+            sim.step();
+        }
+        // 心声应已产生（The Human Box 之魂）
+        let with_thought = sim.agents.iter().filter(|a| a.alive && !a.thought.is_empty()).count();
+        assert!(with_thought > 10, "心声应大量出现，实际 {}", with_thought);
+        let with_intent = sim
+            .agents
+            .iter()
+            .filter(|a| a.alive && a.mind.intent.is_some())
+            .count();
+        assert!(with_intent > 0, "意图状态机应运转");
+    }
+
+    #[test]
     fn test_emergence_survival() {
         let mut sim = Sim::new(Config::default());
         for _ in 0..800 {
@@ -1845,7 +1838,7 @@ mod tests {
         assert!(sim.stats.tech_total >= 1, "发明应涌现");
         let claimed = sim.territory.iter().filter(|&&t| t > 0).count();
         assert!(claimed >= 60, "领土应扩张，实际 {} 格", claimed);
-        assert!(!sim.stats.losses.is_empty(), "联邦训练应发生");
+        assert!(!sim.stats.losses.is_empty(), "L1/L2 训练应发生");
         assert!(sim.stats.losses.iter().all(|l| l.pg.is_finite() && l.wm.is_finite()));
     }
 
@@ -1925,3 +1918,4 @@ mod tests {
         }
     }
 }
+

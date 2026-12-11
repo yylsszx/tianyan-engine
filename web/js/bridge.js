@@ -34,6 +34,8 @@ function tyRefresh() {
     settleRaw: new Uint8Array(mem, e.ty_ptr_settlements(), 512 * 72),
     metrics: new Float32Array(mem, e.ty_ptr_metrics(), 32),
     lossesRaw: new Uint8Array(mem, e.ty_ptr_losses(), 1024 * 32),
+    thoughtsRaw: new Uint8Array(mem, e.ty_ptr_thoughts(), 256 * 40),
+    wolfPos: new Float32Array(mem, e.ty_ptr_wolves(), 256 * 2),
   };
 }
 
@@ -51,7 +53,40 @@ function tyHeader() {
     pendingEvents: h.getUint32(32, true),
     lens: h.getUint32(36, true),
     status: h.getUint32(40, true),
+    wolfCount: h.getUint32(44, true),
+    thoughtCount: h.getUint32(48, true),
+    tick: h.getUint32(52, true),
   };
+}
+
+/* 心声（40B 记录：id u32 + x f32 + y f32 + 24B utf8 + len u8） */
+function tyThoughts() {
+  const raw = TY.views.thoughtsRaw;
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const n = tyHeader().thoughtCount;
+  const dec = new TextDecoder();
+  const out = [];
+  for (let i = 0; i < Math.min(n, 256); i++) {
+    const b = i * 40;
+    const len = raw[b + 36];
+    out.push({
+      id: dv.getUint32(b, true),
+      x: dv.getFloat32(b + 4, true),
+      y: dv.getFloat32(b + 8, true),
+      text: dec.decode(raw.subarray(b + 12, b + 12 + len)),
+    });
+  }
+  return out;
+}
+
+function tyWolves() {
+  const w = TY.views.wolfPos;
+  const n = tyHeader().wolfCount;
+  const out = [];
+  for (let i = 0; i < Math.min(n, 256); i++) {
+    out.push({ x: w[i * 2], y: w[i * 2 + 1] });
+  }
+  return out;
 }
 
 async function tyInit(seed, w, h) {

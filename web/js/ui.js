@@ -14,7 +14,6 @@ const UI = {
 
 const EVENT_KIND_ICON = ['✦', '邑', '作', '战', '盟', '裂', '饥', '疫', '绝', '同', '民', '衢', '仓'];
 const ERA_NAMES = ['洪荒', '垦拓', '聚落', '邦国', '争鸣', '典章', '大同', '陵谷'];
-const ACT_NAMES = ['觅食', '汲水', '筑居', '迁徙', '交易', '礼祀', '探赜', '戍守'];
 const POL_NAMES = ['拓', '守', '商', '祀'];
 
 /* ============ 顶栏与指标 ============ */
@@ -141,7 +140,7 @@ async function uiInspectCiv(id) {
     `<div class="bar-row"><label>${['勇', '仁', '工', '祀', '商', '学'][i]}</label><div class="bar"><i style="width:${(v * 100).toFixed(0)}%"></i></div><b>${v.toFixed(2)}</b></div>`
   ).join('');
   const techs = (c.techs || []).map(t => `<span class="tech-chip">${t}</span>`).join('') || '<i>无</i>';
-  const st = c.brain || {};
+  const st = c.customs || {};
   const settles = (c.settles || []).map(s =>
     `<div class="kv" data-settle="${s.id}" style="cursor:pointer"><i>邑</i><b>${s.name} · ${s.pop}民</b></div>`
   ).join('');
@@ -155,9 +154,8 @@ async function uiInspectCiv(id) {
     <div class="kv"><i>邦策</i><b class="gold">${POL_NAMES[c.pol]}</b></div>
     <div class="section-h">文化</div>${cult}
     <div class="section-h">发明（${(c.techs || []).length}）</div><div style="padding:2px 12px">${techs}</div>
-    <div class="section-h">民智 L0 神经</div>
-    <div class="kv"><i>参数</i><b>${st.params || 0} 个</b></div>
-    <div class="kv"><i>经验</i><b>${st.replay || 0} 条</b></div>
+    <div class="section-h">民俗 L0（感知键 Q 池 · THB）</div>
+    <div class="kv"><i>行数</i><b>${st.rows || 0} 行 · 第 ${st.gen || 0} 代</b></div>
     <div class="kv"><i>策略损失</i><b>${(st.train?.pg ?? 0).toFixed(4)}</b></div>
     <div class="kv"><i>价值损失</i><b>${(st.train?.v ?? 0).toFixed(4)}</b></div>
     <div class="kv"><i>世界模型损失</i><b>${(st.train?.wm ?? 0).toFixed(4)}</b></div>
@@ -198,15 +196,13 @@ async function uiRenderNnTab() {
   const nn = await tyQuery({ op: 'nn' });
   const body = el('inspectorBody');
   const civs = (nn.civs || []).map(c => `
-    <div class="section-h">${c.name} · 民智</div>
-    <div class="kv"><i>参数</i><b>${c.brainParams}（Adam 步 ${c.adamT}）</b></div>
-    <div class="nn-heatmap">${heat((c.brainLayers || []).map(l => l[1]))}</div>
-    <div class="kv"><i>策略损失</i><b>${c.pg.toFixed(4)}</b></div>
-    <div class="kv"><i>价值损失</i><b>${c.v.toFixed(4)}</b></div>
-    <div class="kv"><i>世界模型</i><b>${c.wm.toFixed(4)}</b></div>
-    <div class="kv"><i>熵（探索）</i><b>${c.ent.toFixed(4)}</b></div>
-    <div class="kv"><i>梯度范数</i><b>${c.gnorm.toFixed(4)}</b></div>
-    <div class="kv"><i>经验回放</i><b>${c.replay} 条</b></div>
+    <div class="section-h">${c.name} · 民俗</div>
+    <div class="kv"><i>民俗池</i><b>${c.customsRows} 行（第 ${c.customsGen} 代）</b></div>
+    <div class="kv"><i>成员 Q 行</i><b>${c.memberQRows} 行</b></div>
+    <div class="kv"><i>策略损失</i><b>${(c.pg ?? 0).toFixed(4)}</b></div>
+    <div class="kv"><i>价值损失</i><b>${(c.v ?? 0).toFixed(4)}</b></div>
+    <div class="kv"><i>世界模型</i><b>${(c.wm ?? 0).toFixed(4)}</b></div>
+    <div class="kv"><i>邦国元网 L2</i><b>${c.civNetParams} 参数 · ${c.civReplay} 经验</b></div>
   `).join('');
   body.innerHTML = `
     <div class="section-h">三层联邦神经网络</div>
@@ -217,6 +213,8 @@ async function uiRenderNnTab() {
     <div class="kv"><i>lr / γ</i><b>${nn.hyper.lr} / ${nn.hyper.gamma}</b></div>
     <div class="kv"><i>批 / 轮</i><b>${nn.hyper.batch} / ${nn.hyper.epochs}</b></div>
     <div class="kv"><i>训练每 / 灌注每</i><b>${nn.hyper.trainEvery} / ${nn.hyper.syncEvery} tick</b></div>
+    <div class="kv"><i>狼群 / 慢轮</i><b>${nn.hyper.wolves ?? 0} 狼 / ${nn.hyper.rota ?? 64} tick</b></div>
+    <div class="kv"><i>心声</i><b>${nn.thoughts ?? 0} 条</b></div>
     ${civs}
   `;
 }
@@ -249,6 +247,70 @@ function uiRenderLowTab() {
     <div class="kv"><i>agents</i><b>0x${(TY.exports.ty_ptr_agents() | 0).toString(16)}</b></div>
     <div class="kv"><i>settlements</i><b>0x${(TY.exports.ty_ptr_settlements() | 0).toString(16)}</b></div>
   `;
+}
+
+/* ============ 民之检视（The Human Box 档） ============ */
+
+let _agentPollId = 0;
+
+async function uiInspectAgent(id) {
+  _agentPollId = id;
+  const body = el('inspectorBody');
+  const a = await tyQuery({ op: 'agent', id });
+  if (!a || a.error) {
+    body.innerHTML = '<div class="kv"><i>斯人已逝</i></div>';
+    return;
+  }
+  centerOn(a.x, a.y, Math.max(R.cam.s, 8));
+  const vit = (label, v, color) =>
+    `<div class="bar-row"><label>${label}</label><div class="bar"><i style="width:${Math.max(0, v * 100).toFixed(0)}%;background:${color}"></i></div><b>${(v * 100).toFixed(0)}</b></div>`;
+  const traits = (a.traits || { names: [], vals: [] });
+  const traitRows = (traits.names || []).map((n, i) =>
+    `<div class="bar-row"><label>${n}</label><div class="bar"><i style="width:${(traits.vals[i] * 100).toFixed(0)}%;background:#745c9c"></i></div><b>${traits.vals[i].toFixed(2)}</b></div>`
+  ).join('');
+  const skills = (a.skills || []).map((v, i) =>
+    `<div class="bar-row"><label>${(a.skillNames || ['采','斫','圃','渔','兵','医'])[i]}</label><div class="bar"><i style="width:${(v * 100).toFixed(0)}%;background:#2f8f6b"></i></div><b>${v.toFixed(2)}</b></div>`
+  ).join('');
+  const kin = a.kin || {};
+  body.innerHTML = `
+    <div class="section-h">民 · ${a.civName}${a.female ? ' ♀' : ' ♂'}${a.pregnant ? ' · 有孕' : ''}${a.awake ? '' : ' · 入眠'}</div>
+    <div class="kv thought-kv"><i>心声</i><b class="gold">${a.thought || '—'}</b></div>
+    <div class="kv"><i>方今</i><b>${a.lastAct || '—'}</b></div>
+    ${a.intent ? `<div class="kv"><i>意图</i><b>${a.intent.purpose} → ${a.intent.arrive}</b></div>` : ''}
+    <div class="section-h">体液（The Human Box）</div>
+    ${vit('饥', a.energy / 100, '#c17a2f')}
+    ${vit('渴', a.hydration / 100, '#3a6ea5')}
+    ${vit('健', a.health / 100, '#2f8f6b')}
+    ${vit('眠债', 1 - a.sleepDebt / 100, '#8a8f9c')}
+    ${vit('惧', a.fear / 100, '#a63a5e')}
+    ${vit('疫', 1 - a.infection / 100, '#6c8eb5')}
+    <div class="section-h">天演三需</div>
+    ${(a.needs || []).map((v, i) => vit((a.needNames || ['归','尊','道'])[i], v, '#d4a531')).join('')}
+    <div class="section-h">秉性（六维）</div>${traitRows}
+    <div class="section-h">手艺（六门）</div>${skills}
+    <div class="section-h">行囊</div>
+    <div class="kv"><i>粮</i><b>${a.inventory?.food ?? 0} · 水 ${a.inventory?.water ?? 0} · 薪 ${a.inventory?.wood ?? 0} · 石 ${a.inventory?.stone ?? 0}</b></div>
+    <div class="section-h">血缘</div>
+    <div class="kv"><i>亲</i><b>母 ${kin.mother || '无'} · 偶 ${kin.partner || '无'} · 子 ${kin.children ?? 0} · 友 ${kin.friends ?? 0}</b></div>
+    <div class="kv"><i>孤独</i><b>${a.loneliness}%</b>${a.grief ? ' <span class="civ-war">居丧</span>' : ''}</div>
+    <div class="section-h">心智（感知键 Q 表）</div>
+    <div class="kv"><i>行数</i><b>${a.qRows} 行 · 试 ${a.qTried} 次</b></div>
+    <div class="kv"><i>极值</i><b>${(a.qMax ?? 0).toFixed(3)}</b></div>
+    <div class="kv"><i>年齿</i><b>${Math.floor(a.age / 300)} 昼 ${Math.floor((a.age % 300) / 12)} 时 / 寿 ${Math.floor(a.maxAge / 300)} 昼</b></div>
+  `;
+  // 心声轮询刷新
+  setTimeout(async () => {
+    if (_agentPollId !== id || UI.inspectTab !== 'agent') return;
+    try { await uiInspectAgentRefresh(id); } catch (e) {}
+  }, 1200);
+}
+
+async function uiInspectAgentRefresh(id) {
+  const a = await tyQuery({ op: 'agent', id });
+  if (!a || a.error) return;
+  const body = el('inspectorBody');
+  const tk = body.querySelector('.thought-kv b');
+  if (tk) tk.textContent = a.thought || '—';
 }
 
 /* ============ 图表 ============ */

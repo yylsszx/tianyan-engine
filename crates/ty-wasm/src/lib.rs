@@ -37,6 +37,10 @@ static mut SETTLE: [u8; SETTLE_MAX * 72] = [0; SETTLE_MAX * 72];
 static mut METRICS: [f32; METRICS_N] = [0.0; METRICS_N];
 static mut LOSSES: [u8; LOSS_MAX * 32] = [0; LOSS_MAX * 32];
 static mut HEADER: [u8; 64] = [0; 64];
+/// 心声记录：id u32 + x f32 + y f32 + 24B UTF-8 + len u8 + pad → 40B × 256。
+static mut THOUGHTS: [u8; 256 * 40] = [0; 256 * 40];
+/// 狼群位置 f32 ×2 × 256。
+static mut WOLVES: [f32; 256 * 2] = [0.0; 256 * 2];
 static mut SCRATCH_OUT: [u8; SCRATCH] = [0; SCRATCH];
 static mut SCRATCH_OUT_LEN: usize = 0;
 static mut SCRATCH_IN_BUF: [u8; SCRATCH_IN] = [0; SCRATCH_IN];
@@ -170,7 +174,7 @@ unsafe fn refresh_all() {
         TERRITORY[i] = s.territory[i];
         CLAIM[i] = (s.claim[i].clamp(0.0, 1.0) * 255.0) as u8;
     }
-    // 民
+    // 民（新 aux 布局：civ/act/health/energy/hydration/flags/age_bucket/sleep_debt）
     let mut ai = 0usize;
     for a in s.agents.iter() {
         if ai >= AGENT_MAX {
@@ -183,14 +187,69 @@ unsafe fn refresh_all() {
         AGENT_POS[ai * 2 + 1] = a.y;
         let base = ai * 8;
         AGENT_AUX[base] = a.civ as u8;
-        AGENT_AUX[base + 1] = a.last_act.min(7);
+        AGENT_AUX[base + 1] = a.last_act.min(37);
         AGENT_AUX[base + 2] = (a.health.clamp(0.0, 1.0) * 255.0) as u8;
-        AGENT_AUX[base + 3] = (a.needs[0].clamp(0.0, 1.0) * 255.0) as u8;
-        AGENT_AUX[base + 4] = (a.needs[4].clamp(0.0, 1.0) * 255.0) as u8;
-        AGENT_AUX[base + 5] = if a.home >= 0 { 1 } else { 0 };
-        AGENT_AUX[base + 6] = (a.carry.min(3.0) / 3.0 * 255.0) as u8;
-        AGENT_AUX[base + 7] = 0;
+        AGENT_AUX[base + 3] = (a.energy.clamp(0.0, 1.0) * 255.0) as u8;
+        AGENT_AUX[base + 4] = (a.hydration.clamp(0.0, 1.0) * 255.0) as u8;
+        let mut flags = 0u8;
+        if a.awake {
+            flags |= 1;
+        }
+        if a.female {
+            flags |= 2;
+        }
+        if a.pregnant > 0 {
+            flags |= 4;
+        }
+        if a.home >= 0 {
+            flags |= 8;
+        }
+        if a.inv_wood > 0 || a.inv_stone > 0 || a.inv_food > 0.1 {
+            flags |= 16;
+        }
+        if a.fear > 0.5 {
+            flags |= 32;
+        }
+        AGENT_AUX[base + 5] = flags;
+        AGENT_AUX[base + 6] = if a.age < 450.0 {
+            0
+        } else if a.age < a.max_age * 0.65 {
+            1
+        } else if a.age < a.max_age * 0.85 {
+            2
+        } else {
+            3
+        };
+        AGENT_AUX[base + 7] = (a.sleep_debt.clamp(0.0, 1.0) * 255.0) as u8;
         ai += 1;
+    }
+    // 心声（醒者优先，最多 256 条）
+    let mut tc = 0usize;
+    for a in s.agents.iter() {
+        if tc >= 256 {
+            break;
+        }
+        if !a.alive || a.thought.is_empty() {
+            continue;
+        }
+        let b = tc * 40;
+        THOUGHTS[b..b + 4].copy_from_slice(&a.id.to_le_bytes());
+        THOUGHTS[b + 4..b + 8].copy_from_slice(&a.x.to_le_bytes());
+        THOUGHTS[b + 8..b + 12].copy_from_slice(&a.y.to_le_bytes());
+        let t = a.thought.as_bytes();
+        THOUGHTS[b + 12..b + 12 + t.len()].copy_from_slice(t);
+        THOUGHTS[b + 36] = t.len() as u8;
+        tc += 1;
+    }
+    // 狼群
+    let mut wc = 0usize;
+    for wl in s.wolves.iter() {
+        if wc >= 256 {
+            break;
+        }
+        WOLVES[wc * 2] = wl.x;
+        WOLVES[wc * 2 + 1] = wl.y;
+        wc += 1;
     }
     // 聚落 64B 记录
     let mut sc = 0usize;
@@ -259,7 +318,7 @@ unsafe fn refresh_all() {
     }
     // 头部
     HEADER[0..4].copy_from_slice(&0x54594101u32.to_le_bytes());
-    HEADER[4..8].copy_from_slice(&1u32.to_le_bytes());
+    HEADER[4..8].copy_from_slice(&2u32.to_le_bytes()); // v2：行为层
     HEADER[8..12].copy_from_slice(&(w as u32).to_le_bytes());
     HEADER[12..16].copy_from_slice(&(h as u32).to_le_bytes());
     let alive_agents = s.agents.iter().filter(|a| a.alive).count();
@@ -272,6 +331,9 @@ unsafe fn refresh_all() {
     HEADER[32..36].copy_from_slice(&(pending as u32).to_le_bytes());
     HEADER[36..40].copy_from_slice(&LENS.to_le_bytes());
     HEADER[40..44].copy_from_slice(&LAST_STATUS.to_le_bytes());
+    HEADER[44..48].copy_from_slice(&(wc as u32).to_le_bytes()); // 狼数
+    HEADER[48..52].copy_from_slice(&(tc as u32).to_le_bytes()); // 心声数
+    HEADER[52..56].copy_from_slice(&s.tick.to_le_bytes()); // 总 tick
 }
 
 // ============ 地形渲染（复古色 + 左上光源 + 量化明暗） ============
@@ -382,6 +444,8 @@ ptr_of!(ty_ptr_agents_aux, AGENT_AUX);
 ptr_of!(ty_ptr_settlements, SETTLE);
 ptr_of!(ty_ptr_metrics, METRICS);
 ptr_of!(ty_ptr_losses, LOSSES);
+ptr_of!(ty_ptr_thoughts, THOUGHTS);
+ptr_of!(ty_ptr_wolves, WOLVES);
 ptr_of!(ty_header, HEADER);
 ptr_of!(ty_scratch_ptr, SCRATCH_OUT);
 ptr_of!(ty_scratch_in_ptr, SCRATCH_IN_BUF);
@@ -458,6 +522,7 @@ pub unsafe extern "C" fn ty_query(ptr: u32, len: u32) -> u32 {
         "events" => query_events(&v),
         "agents" => query_agents(&v),
         "agent" => query_agent(&v),
+        "agent_at" => query_agent_at(&v),
         "nn" => query_nn(),
         "world" => query_world(),
         _ => serde_json::json!({"error": "unknown op"}).to_string(),
@@ -551,11 +616,9 @@ fn query_civ(v: &serde_json::Value) -> String {
             "techs": techs, "techMask": c.tech_mask,
             "warsFought": c.wars_fought, "warWith": c.war_with,
             "pol": c.pol,
-            "brain": {
-                "params": c.brain.param_count(),
-                "layers": c.brain.layers_info(),
-                "replay": c.replay.len(),
-                "t": c.brain.t,
+            "customs": {
+                "rows": c.customs.pool.len(),
+                "gen": c.customs.gen,
                 "train": {
                     "pg": c.train_stats.pg, "v": c.train_stats.v, "wm": c.train_stats.wm,
                     "ent": c.train_stats.ent, "gnorm": c.train_stats.gnorm,
@@ -668,21 +731,53 @@ fn query_agents(v: &serde_json::Value) -> String {
 
 unsafe fn agent_json(s: &Sim, ai: usize) -> serde_json::Value {
     let a = &s.agents[ai];
-    let obs = s.build_obs(ai);
-    let ev = a.brain.eval(&obs);
-    let probs: Vec<f32> = ev.probs.iter().map(|x| (x * 1000.0).round() / 1000.0).collect();
+    let intent = a.mind.intent.as_ref().map(|it| {
+        serde_json::json!({
+            "purpose": it.purpose.name(),
+            "target": [it.target.0, it.target.1],
+            "arrive": if (it.arrive as usize) < ty_civil::N_ACT {
+                ty_civil::ACT_NAMES[it.arrive as usize]
+            } else { "—" },
+        })
+    });
     serde_json::json!({
         "id": a.id, "civ": a.civ, "civName": s.civs[a.civ as usize].name,
         "x": (a.x*10.0).round()/10.0, "y": (a.y*10.0).round()/10.0,
-        "age": a.age as u32, "health": (a.health*100.0).round()/100.0,
+        "age": a.age as u32, "maxAge": a.max_age as u32,
+        "female": a.female, "pregnant": a.pregnant > 0,
+        "awake": a.awake,
+        "thought": a.thought.get(),
+        "lastAct": ty_civil::ACT_NAMES[(a.last_act as usize).min(ty_civil::N_ACT - 1)],
+        "energy": (a.energy*100.0).round()/100.0,
+        "hydration": (a.hydration*100.0).round()/100.0,
+        "health": (a.health*100.0).round()/100.0,
+        "sleepDebt": (a.sleep_debt*100.0).round()/100.0,
+        "infection": (a.infection*100.0).round()/100.0,
+        "fear": (a.fear*100.0).round()/100.0,
         "needs": a.needs, "needNames": ty_civil::NEED_NAMES,
-        "lastAct": ty_civil::ACT_NAMES[a.last_act as usize],
-        "carry": (a.carry*100.0).round()/100.0,
-        "home": a.home,
-        "brainParams": a.brain.param_count(),
-        "greedyAct": ty_civil::ACT_NAMES[ev.a],
-        "greedyProbs": probs,
-        "value": (ev.value*100.0).round()/100.0,
+        "traits": {
+            "names": ["好奇","进取","畏缩","记性","合群","坚韧"],
+            "vals": [a.traits.curiosity, a.traits.aggression, a.traits.fear,
+                     a.traits.memory_strength, a.traits.social, a.traits.resilience],
+        },
+        "skills": a.skills, "skillNames": ty_civil::SKILL_NAMES,
+        "intent": intent,
+        "qRows": a.mind.q.rows.len(),
+        "qTried": a.mind.q.rows.iter().map(|r| r.tried).sum::<u32>(),
+        "qMax": a.mind.q.rows.iter()
+            .flat_map(|r| r.q.iter().cloned()).fold(f32::MIN, f32::max),
+        "inventory": {
+            "food": (a.inv_food*100.0).round()/100.0,
+            "water": a.inv_water, "wood": a.inv_wood, "stone": a.inv_stone,
+        },
+        "home": a.home, "homeTile": a.home_tile,
+        "kin": {
+            "mother": a.mother, "father": a.father,
+            "partner": a.partner, "children": a.children.len(),
+            "friends": a.friends.len(),
+        },
+        "loneliness": (a.loneliness*100.0).round()/100.0,
+        "grief": a.grief_ticks > 0,
     })
 }
 
@@ -697,6 +792,31 @@ fn query_agent(v: &serde_json::Value) -> String {
     }
 }
 
+/// 就近探查：返回 (x,y) 半径 2.5 内最近的民。
+fn query_agent_at(v: &serde_json::Value) -> String {
+    unsafe {
+        let s = sim();
+        let x = v.get("x").and_then(|x| x.as_f64()).unwrap_or(-999.0) as f32;
+        let y = v.get("y").and_then(|x| x.as_f64()).unwrap_or(-999.0) as f32;
+        let mut best: Option<usize> = None;
+        let mut bd = f32::MAX;
+        for (ai, a) in s.agents.iter().enumerate() {
+            if !a.alive {
+                continue;
+            }
+            let d = (a.x - x).abs() + (a.y - y).abs();
+            if d < bd {
+                bd = d;
+                best = Some(ai);
+            }
+        }
+        match best {
+            Some(ai) if bd <= 2.5 => agent_json(s, ai).to_string(),
+            _ => serde_json::json!({"error": "no agent near"}).to_string(),
+        }
+    }
+}
+
 fn query_nn() -> String {
     unsafe {
         let s = sim();
@@ -706,16 +826,22 @@ fn query_nn() -> String {
             .enumerate()
             .filter(|(_, c)| c.alive)
             .map(|(i, c)| {
+                let member_q: u64 = s
+                    .agents
+                    .iter()
+                    .filter(|a| a.alive && a.civ as usize == i)
+                    .map(|a| a.mind.q.rows.len() as u64)
+                    .sum();
                 serde_json::json!({
                     "idx": i, "name": c.name,
-                    "brainParams": c.brain.param_count(),
-                    "brainLayers": c.brain.layers_info(),
-                    "replay": c.replay.len(),
-                    "adamT": c.brain.t,
+                    "customsRows": c.customs.pool.len(),
+                    "customsGen": c.customs.gen,
+                    "memberQRows": member_q,
                     "pg": c.train_stats.pg, "v": c.train_stats.v,
                     "wm": c.train_stats.wm, "ent": c.train_stats.ent,
                     "gnorm": c.train_stats.gnorm,
                     "civNetParams": c.civ_net.param_count(),
+                    "civReplay": c.civ_replay.len(),
                 })
             })
             .collect();
@@ -725,21 +851,24 @@ fn query_nn() -> String {
             .filter(|st| st.alive)
             .map(|st| st.net.param_count() as u64)
             .sum();
+        let thoughts = s.agents.iter().filter(|a| a.alive && !a.thought.is_empty()).count();
         serde_json::json!({
             "levels": [
-                {"id": "L0", "name": "民智（个体策略网 · 联邦训练）"},
-                {"id": "L1", "name": "落之识（聚落价值网）"},
-                {"id": "L2", "name": "邦国之魂（邦国元网）"},
+                {"id": "L0", "name": "民俗（个体感知键 Q 表 + 部落民俗池 · THB 移植）"},
+                {"id": "L1", "name": "落之识（聚落价值网 · 真实反向传播）"},
+                {"id": "L2", "name": "邦国之魂（邦国元网 · 真实反向传播）"},
             ],
             "civs": civs,
             "settleNetParams": settles,
             "lossHistory": s.stats.losses.len(),
+            "thoughts": thoughts,
             "hyper": {
                 "lr": s.cfg.nn.lr, "gamma": s.cfg.nn.gamma, "entropy": s.cfg.nn.entropy,
                 "vCoef": s.cfg.nn.v_coef, "wmCoef": s.cfg.nn.wm_coef,
                 "batch": s.cfg.nn.batch, "epochs": s.cfg.nn.epochs,
                 "trainEvery": s.cfg.nn.train_every, "syncEvery": s.cfg.nn.sync_every,
                 "syncAlpha": s.cfg.nn.sync_alpha,
+                "wolves": s.cfg.behav.wolves, "rota": s.cfg.behav.rota,
             },
         })
         .to_string()
@@ -1043,7 +1172,7 @@ pub unsafe extern "C" fn ty_load(ptr: u32, len: u32) -> u32 {
     }
 }
 
-// ============ 导出神经网络权重（开放底层） ============
+// ============ 导出 L0 民俗池（开放底层） ============
 
 #[no_mangle]
 pub unsafe extern "C" fn ty_nn_weights(civ_idx: u32) -> u32 {
@@ -1052,8 +1181,20 @@ pub unsafe extern "C" fn ty_nn_weights(civ_idx: u32) -> u32 {
     if idx >= s.civs.len() {
         return write_scratch(b"[]");
     }
-    let params = s.civs[idx].brain.export_params();
-    let j = serde_json::to_string(&params).unwrap_or_default();
+    // L0 民俗池（感知键 → 38 动作 Q 值）
+    let rows: Vec<serde_json::Value> = s.civs[idx]
+        .customs
+        .pool
+        .iter()
+        .take(48)
+        .map(|(k, v)| {
+            serde_json::json!({
+                "key": k,
+                "q": v.iter().map(|x| (x * 10000.0).round() / 10000.0).collect::<Vec<f32>>(),
+            })
+        })
+        .collect();
+    let j = serde_json::to_string(&rows).unwrap_or_default();
     write_scratch(j.as_bytes())
 }
 

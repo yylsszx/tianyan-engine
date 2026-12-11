@@ -19,6 +19,8 @@ ty-wasm 不使用 wasm-bindgen。它导出裸 C ABI 与一组静态线性内存�
 | SETTLE_MAX | 512 | 导出聚落数上限 |
 | METRICS_N | 32 | 指标浮点数 |
 | LOSS_MAX | 1024 | 损失样本环导出上限 |
+| THOUGHT_MAX | 256 | 心声导出条数上限（40 B/条） |
+| WOLF_MAX | 256 | 狼位导出上限 |
 | SCRATCH | 2 MiB | 输出 scratch |
 | SCRATCH_IN | 4 MiB | 输入 scratch |
 
@@ -39,7 +41,9 @@ ty-wasm 不使用 wasm-bindgen。它导出裸 C ABI 与一组静态线性内存�
 | ty_set_param | (ptr: u32, len: u32) → u32 | 设置参数：输入为扁平对象 `{"<点路径>": 值}`，如 `{"sim.fertility": 0.03}`；返回 0 生效无需重生成 / 1 生效但需重生成（seed、world.*、sim.tribes、agents_per_tribe 等）/ 2 JSON 解析失败 |
 | ty_save | () → u32 | 存档 JSON 写入输出 scratch，返回长度 |
 | ty_load | (ptr: u32, len: u32) → u32 | 从输入 scratch 读档；成功 0 / 失败 2 |
-| ty_nn_weights | (civ_idx: u32) → u32 | 导出该邦 L0 文明脑全部参数（JSON 浮点数组） |
+| ty_nn_weights | (civ_idx: u32) → u32 | 导出该邦 L0 民俗池（感知键 → 38 动作 Q 值 JSON） |
+| ty_ptr_thoughts | () → u32 | 心声缓冲区地址（256 × 40 B） |
+| ty_ptr_wolves | () → u32 | 狼位置缓冲区地址（256 × f32×2） |
 | ty_scratch_ptr / ty_scratch_len | () → u32 | 输出 scratch 地址 / 当前有效长度 |
 | ty_scratch_in_ptr | () → u32 | 输入 scratch 地址 |
 
@@ -54,7 +58,8 @@ ty-wasm 不使用 wasm-bindgen。它导出裸 C ABI 与一组静态线性内存�
 | tile | {x, y} | 格子详情：生境（名/id）、高程/温/湿、河流、五行资源、归属邦国、声称强度 |
 | events | {n} | 最近 n 条史记事件 |
 | agents | {n} | 均匀抽取 n 个民的详情 |
-| agent | {id} | 单个民详情：需求、健康、携带、L0 贪婪动作与概率、价值估计 |
+| agent | {id} | 单个民详情（THB 档）：心声、意图、体液六项（饥/渴/健/眠债/疫/惧）、三需（归尊道）、六维秉性、六门手艺、Q 行数/试次/极值、行囊、血缘、孤独、年齿 |
+| agent_at | {x, y} | (x,y) 半径 2.5 内最近之民的完整档案（点选探民） |
 | nn | — | 三层联邦总览：各邦脑参数量/层表/损失、聚落网参数合计、超参镜像 |
 | world | — | 尺寸、seed、陆地数、河流数、14 生境图例 |
 
@@ -186,3 +191,27 @@ cargo run --release -p ty-cli -- --steps 10000 --seed 7 --quiet --jsonl | rg '"e
 ```
 
 JSONL 字段：`tick, year, pop, civs, settles, tech, wars, entropy, gini, well, era`。stderr 总结包含人口/邦国/聚落/发明/纪元、状态指纹、最近 12 条史记与联邦训练损失（pg/v/wm/ent/grad）。CLI 每次运行都会先完整构造世界，因此 `--steps 0` 可用于最快的空跑（仅世界生成与初始总结）。
+
+
+## v2 头部与民辅助布局（行为层）
+
+**HEADER（64 B）新增字段**：`[44..48] wolfCount` 狼数、`[48..52] thoughtCount` 心声数、`[52..56] tick` 总 tick。版本号字段（`[4..8]`）为 `2`。
+
+**AGENT_AUX（每民 8 B）**：
+
+| 偏移 | 含义 |
+| --- | --- |
+| +0 | civ（邦国 idx） |
+| +1 | last_act（0..37 动作号） |
+| +2 | health × 255 |
+| +3 | energy × 255 |
+| +4 | hydration × 255 |
+| +5 | 位标志：bit0 醒 · bit1 女 · bit2 孕 · bit3 有家 · bit4 持物 · bit5 惧 |
+| +6 | 年龄段：0 童 / 1 壮 / 2 老 / 3 暮 |
+| +7 | sleep_debt × 255 |
+
+**THOUGHTS（每条 40 B）**：`[0..4] id u32`、`[4..8] x f32`、`[8..12] y f32`、`[12..36] UTF-8 心声（≤24 B）`、`[36] 有效字节数`、`[37..40] 填充`。
+
+**WOLVES**：`f32 ×2 × N`（x, y），N 由头部 wolfCount 给出。
+
+**存档版本**：v2（体液/秉性/血缘/孕产全量；个体 Q 心灵不序列化——反射级联保底，重载后自然复学）。

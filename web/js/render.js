@@ -119,7 +119,7 @@ function drawOverlay(settlements) {
     d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2];
     d[o + 3] = (alpha * 255) | 0;
   }
-  // 民（闪烁微光）
+  // 民（闪烁微光：醒者亮、眠者暗、携物者白描）
   const agentCount = header.agents;
   const pos = TY.views.agentPos;
   const aux = TY.views.agentAux;
@@ -128,12 +128,15 @@ function drawOverlay(settlements) {
     const px = pos[i * 2] | 0, py = pos[i * 2 + 1] | 0;
     if (px < 0 || py < 0 || px >= TY.w || py >= TY.h) continue;
     const civ = aux[i * 8];
+    const flags = aux[i * 8 + 5];
     const c = civColorRGBA(civ);
     const o = (py * TY.w + px) * 4;
-    d[o] = Math.min(255, c[0] + (blink ? 40 : 12));
-    d[o + 1] = Math.min(255, c[1] + (blink ? 40 : 12));
-    d[o + 2] = Math.min(255, c[2] + (blink ? 40 : 12));
-    d[o + 3] = 235;
+    const awake = flags & 1;
+    const boost = awake ? (blink ? 46 : 16) : 0;
+    d[o] = Math.min(255, c[0] + boost);
+    d[o + 1] = Math.min(255, c[1] + boost);
+    d[o + 2] = Math.min(255, c[2] + boost);
+    d[o + 3] = awake ? 235 : 170;
   }
   // 聚落（地图分辨率方点）
   for (const s of settlements) {
@@ -201,6 +204,38 @@ function drawFx(settlements, stats) {
       fxCtx.globalAlpha = 0.9;
       fxCtx.fillStyle = '#d4a531';
       fxCtx.fillRect(px - 1.5, py - 1.5, 3, 3);
+      fxCtx.globalAlpha = 1;
+    }
+  }
+
+  // —— 狼（暗色四足小点，近民时泛红） ——
+  const wolves = tyWolves();
+  for (const w of wolves) {
+    const p = worldToScreen(w.x, w.y);
+    const size = Math.max(2, R.cam.s * 0.55);
+    fxCtx.fillStyle = '#3a3d42';
+    fxCtx.fillRect(p.x - size / 2, p.y - size * 0.35, size, size * 0.7);
+    // 狂眼（遇袭警示色）
+    if ((R.time * 3 | 0) % 3 === 0) {
+      fxCtx.fillStyle = '#c14b3a';
+      fxCtx.fillRect(p.x - size * 0.35, p.y - size * 0.2, Math.max(1, size * 0.22), Math.max(1, size * 0.22));
+    }
+  }
+
+  // —— 心声浮签（The Human Box 之魂：放大到 cam.s ≥ 6 时浮现） ——
+  if (R.cam.s >= 6) {
+    const thoughts = tyThoughts();
+    fxCtx.font = `${Math.max(10, Math.min(13, 8 + R.cam.s * 0.5))}px "STKaiti","KaiTi","Noto Serif SC",serif`;
+    fxCtx.textBaseline = 'bottom';
+    for (const t of thoughts) {
+      const p = worldToScreen(t.x, t.y);
+      if (p.x < -60 || p.x > w + 60 || p.y < -20 || p.y > h + 20) continue;
+      const tw = fxCtx.measureText(t.text).width;
+      fxCtx.globalAlpha = Math.min(1, (R.cam.s - 6) / 3) * 0.88;
+      fxCtx.fillStyle = 'rgba(12,14,18,0.66)';
+      fxCtx.fillRect(p.x - tw / 2 - 3, p.y - 16, tw + 6, 15);
+      fxCtx.fillStyle = '#e8dcc0';
+      fxCtx.fillText(t.text, p.x - tw / 2, p.y - 3);
       fxCtx.globalAlpha = 1;
     }
   }

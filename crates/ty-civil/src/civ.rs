@@ -1,5 +1,6 @@
-//! 邦国：文化共同体 + L0 民智（联邦脑）+ L2 邦国之魂 + 技术。
+//! 邦国：文化共同体 + L0 民俗（Q 池）+ L2 邦国之魂 + 技术。
 
+use crate::behavior::Customs;
 use crate::culture::{civ_name, tech_fx, TechFx};
 use crate::{CULT_DIM, MAX_CIV};
 use ty_core::rng::Rng;
@@ -13,13 +14,12 @@ pub struct Civ {
     /// 古典色索引（0-11）。
     pub color: u8,
     pub culture: [f32; CULT_DIM],
-    /// L0 民智：全体成员经验的联邦训练结果。
-    pub brain: AcNet,
-    pub replay: Replay,
-    pub hp: Hp,
+    /// L0 民俗：成员 Q 表经验自下而上汇聚，再自上而下扩散。
+    pub customs: Customs,
     /// L2 邦国之魂。
     pub civ_net: AcNet,
     pub civ_replay: Replay,
+    pub hp: Hp,
     pub tech_mask: u64,
     pub tech_list: Vec<u8>,
     pub settle_ids: Vec<u32>,
@@ -46,7 +46,6 @@ impl Civ {
         id: u32,
         color: u8,
         culture: [f32; CULT_DIM],
-        brain: AcNet,
         civ_net: AcNet,
         hp: Hp,
         name_rng: &mut Rng,
@@ -59,11 +58,10 @@ impl Civ {
             name: civ_name(name_rng, taken),
             color,
             culture,
-            brain,
-            replay: Replay::new(4096),
-            hp,
+            customs: Customs::default(),
             civ_net,
             civ_replay: Replay::new(96),
+            hp,
             tech_mask: 0,
             tech_list: Vec::new(),
             settle_ids: Vec::new(),

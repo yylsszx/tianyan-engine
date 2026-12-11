@@ -79,6 +79,17 @@ pub struct NnCfg {
     pub perturb: f32,
 }
 
+/// 行为层旋钮（The Human Box 移植）。
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct BehavCfg {
+    /// 初始狼群规模。
+    pub wolves: u32,
+    /// 狼群再升率 / tick。
+    pub wolf_respawn: f32,
+    /// 醒者慢轮周期（tick）：每民至少每 N tick 决策一次。
+    pub rota: u32,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct TerrCfg {
     /// 每 tick 基础扩张预算。
@@ -101,6 +112,7 @@ pub struct Config {
     pub sim: SimCfg,
     pub nn: NnCfg,
     pub terr: TerrCfg,
+    pub behav: BehavCfg,
 }
 
 impl Default for Config {
@@ -160,6 +172,11 @@ impl Default for Config {
                 tendril_p: 0.05,
                 tendril_len: 26,
                 claim_cap: 1.0,
+            },
+            behav: BehavCfg {
+                wolves: 18,
+                wolf_respawn: 0.002,
+                rota: 64,
             },
         }
     }

@@ -354,3 +354,7 @@ body.hide-right #rightPanel { transform: translateX(100%); }
   .stats .stat:nth-child(n+6) { display: none; }
   #copilotPanel { right: 8px; width: calc(100vw - 16px); }
 }
+
+/* 民之检视（心声） */
+.thought-kv b { font-family: var(--font-kai); font-size: 13px; }
+.thought-kv i { color: var(--gold-bright); }

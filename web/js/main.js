@@ -36,7 +36,7 @@ async function boot() {
     requestAnimationFrame(loop);
     el('loading').classList.add('done');
     setTimeout(() => el('loading').style.display = 'none', 800);
-    hint('滚轮缩放 · 拖动平移 · 点击探查 · 空格暂停 · F 全屏 · S 截图 · C 司天监', 4200);
+    hint('滚轮缩放 · 放大近观可闻民之心声 · 点击探民/邑/地 · 空格暂停 · F 全屏 · C 司天监', 4200);
     uiInspectCiv(0);
   } catch (err) {
     document.querySelector('#loading .loading-sub').textContent = '载入失败：' + err.message;
@@ -250,6 +250,15 @@ function clickProbe(sx, sy) {
   if (x < 0 || y < 0 || x >= TY.w || y >= TY.h) return;
   R.selected = { type: 'tile', x, y };
   uiInspectTile(x, y);
+  // 放大时优先探民（The Human Box 之民可直接点选）
+  if (R.cam.s >= 5) {
+    const a = tyQuery({ op: 'agent_at', x: w.x, y: w.y });
+    if (a && a.id !== undefined && !a.error) {
+      R.selected = { type: 'agent', x: a.x, y: a.y, id: a.id };
+      uiInspectAgent(a.id);
+      return;
+    }
+  }
   // 点击聚落则观邑
   for (const s of MAIN.settlementsCache) {
     if (Math.abs(s.x - x) <= 2 && Math.abs(s.y - y) <= 2) {
