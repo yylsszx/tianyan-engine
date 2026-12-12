@@ -68,6 +68,8 @@ pub struct Sim {
     pub id_to_idx: Vec<i32>,
     /// 疆界格缓存（军制巡戍用，每 64 tick 重建；不入档，重建即得）。
     pub frontiers: Vec<Vec<u32>>,
+    /// 天时：世纪尺度气候周期（相位派生自种子，(tick, seed) 纯函数）。
+    pub climate: crate::climate::Climate,
 }
 
 impl Sim {
@@ -109,6 +111,7 @@ impl Sim {
             id_to_idx: Vec::new(),
             /// 疆界格缓存（军制巡戍用，每 64 tick 重建）。
             frontiers: Vec::new(),
+            climate: crate::climate::Climate::new(cfg.seed),
             cfg,
         };
         sim.init_tribes();
@@ -481,6 +484,14 @@ impl Sim {
         self.prof("wolves", |s| s.wolves_tick());
         self.recount_pop();
         self.prof("world", |s| s.world_tick());
+        // —— 天时：纪元更替检测（每 32 tick） ——
+        if self.tick % 32 == 0 {
+            self.climate_tick();
+        }
+        // —— 王朝：天命演化与甲子大验（每 16 tick） ——
+        if self.tick % 16 == 0 {
+            self.dynasty_tick();
+        }
         self.prof("territory", |s| s.territory_tick());
         self.prof("civ", |s| s.civ_tick());
         self.prof("war", |s| s.war_tick());
@@ -505,15 +516,16 @@ impl Sim {
         }
     }
 
-    /// 世界微循环：食源复生、险度衰减、墓草。
+    /// 世界微循环：食源复生（天时调制）、险度衰减、墓草。
     fn world_tick(&mut self) {
         if self.tick % 4 == 0 {
-            // 食源复生（向生物肥力上限）
+            // 食源复生（向生物肥力上限；寒迟暖丰，天时驱动）
+            let regen = 0.0016 * self.climate.regen_mult(self.tick);
             let n = self.food.len();
             for i in 0..n {
                 let cap = (self.world.res[i][4] * 1.1).min(1.0);
                 if self.food[i] < cap {
-                    self.food[i] = (self.food[i] + 0.0016).min(cap);
+                    self.food[i] = (self.food[i] + regen).min(cap);
                 }
             }
         }
@@ -623,6 +635,7 @@ impl Sim {
     }
 
     /// Q 结算：上笔 (key, act) 的 TD 更新（真实表格式强化学习）。
+    /// 超级 Q 表深化：count-based 新颖度 + 两时间尺度学习率 + 值域护栏（长程防发散）。
     fn q_settle(&mut self, ai: usize, wolf_dist: i32) {
         let key = self.agents[ai].mind.last_key;
         if key == 0 {
@@ -636,15 +649,17 @@ impl Sim {
         if r > 0.0 && r < 0.006 {
             r -= 0.006;
         }
-        let alpha = (0.08 + self.agents[ai].traits.memory_strength * 0.14).clamp(0.08, 0.22);
+        let alpha0 = (0.08 + self.agents[ai].traits.memory_strength * 0.14).clamp(0.08, 0.22);
         let gamma = (0.82 + self.agents[ai].traits.curiosity * 0.12).clamp(0.82, 0.94);
         let curiosity = self.agents[ai].traits.curiosity;
-        let first = {
-            let row = self.agents[ai].mind.q.row(key);
-            row.map(|r| r.tried <= 1).unwrap_or(true)
-        };
-        let novelty = if first && r >= 0.0 {
-            0.004 + curiosity * 0.008
+        // —— 超级 Q 表深化 ——
+        // ① 两时间尺度学习率：行访问越多越保守（早期快适应，晚期防漂移），下限 0.05。
+        let tried = self.agents[ai].mind.q.row(key).map(|row| row.tried).unwrap_or(0);
+        let alpha = (alpha0 / (1.0 + tried as f32 * 0.02)).max(0.05);
+        // ② count-based 新颖度：β/√(1+tried) 随经验衰减（MBIE-EB 式探索奖励，
+        //    替代旧布尔首试；非惩罚性经验才享新颖度）。
+        let novelty = if r >= 0.0 {
+            (0.006 + curiosity * 0.012) / (1.0 + tried as f32).sqrt()
         } else {
             0.0
         };
@@ -654,6 +669,8 @@ impl Sim {
             let row = mind.q.row_mut(key);
             if la < row.q.len() {
                 row.q[la] += alpha * (td - row.q[la]);
+                // ③ 值域护栏：Q 有界（长程不发散，联邦聚合数值稳）
+                row.q[la] = row.q[la].clamp(-1.2, 1.2);
             }
         }
         self.agents[ai].mind.pending_r = 0.0;
@@ -1072,7 +1089,9 @@ impl Sim {
                 continue;
             }
             let dist = crate::culture::culture_dist(&st.culture, &self.civs[ci].culture);
-            if dist <= 0.22 {
+            // 王朝：低天命 → 藩邑离心（分裂阈值放宽）
+            let dist_th = 0.22 * (0.72 + 0.56 * self.civs[ci].mandate);
+            if dist <= dist_th {
                 continue;
             }
             let p = self.cfg.sim.secede_p * 128.0 * (dist - 0.2).max(0.0);
@@ -1528,6 +1547,10 @@ pub fn fingerprint(&self) -> u64 {
                         .iter()
                         .map(|(k, v)| QRowSave { key: *k, q: v.clone() })
                         .collect(),
+                    mandate: c.mandate,
+                    dynasty: c.dynasty,
+                    dynasty_at: c.dynasty_at,
+                    dynasty_mark: c.dynasty_mark,
                 })
                 .collect(),
             events: self.events.clone(),
@@ -1621,6 +1644,11 @@ pub fn fingerprint(&self) -> u64 {
             civ.terr = cs.terr;
             civ.wars_fought = cs.wars_fought;
             civ.last_innov = cs.last_innov;
+            // 王朝：天命恢复（旧档缺省 → MANDATE_INIT）
+            civ.mandate = cs.mandate;
+            civ.dynasty = cs.dynasty;
+            civ.dynasty_at = cs.dynasty_at;
+            civ.dynasty_mark = cs.dynasty_mark;
             for row in &cs.customs {
                 civ.customs.pool.insert(row.key, row.q.clone());
             }
@@ -1885,6 +1913,21 @@ struct CivSave {
     wars_fought: u32,
     last_innov: u32,
     customs: Vec<QRowSave>,
+    #[serde(default = "mandate_default")]
+    mandate: f32,
+    #[serde(default)]
+    dynasty: u32,
+    #[serde(default)]
+    dynasty_at: u32,
+    #[serde(default = "mark_default")]
+    dynasty_mark: bool,
+}
+
+fn mandate_default() -> f32 {
+    crate::dynasty::MANDATE_INIT
+}
+fn mark_default() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]

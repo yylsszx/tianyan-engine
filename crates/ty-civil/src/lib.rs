@@ -13,9 +13,11 @@
 pub mod agent;
 #[macro_use]
 pub mod chronicle;
+pub mod climate;
 pub mod behavior;
 pub mod civ;
 pub mod culture;
+pub mod dynasty;
 pub mod econ;
 pub mod metrics;
 pub mod military;

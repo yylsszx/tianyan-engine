@@ -358,3 +358,77 @@ body.hide-right #rightPanel { transform: translateX(100%); }
 /* 民之检视（心声） */
 .thought-kv b { font-family: var(--font-kai); font-size: 13px; }
 .thought-kv i { color: var(--gold-bright); }
+
+/* ============ 开发者模式面板 ============ */
+#devPanel {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: var(--bottombar-h); top: calc(var(--topbar-h) + 8px);
+  width: 460px; max-width: calc(100vw - 24px);
+  background: linear-gradient(180deg, rgba(20,22,28,.97), rgba(16,17,21,.97));
+  border: 1px solid var(--gold); border-radius: 4px;
+  display: flex; flex-direction: column; z-index: 90;
+  box-shadow: 0 14px 70px rgba(0,0,0,.8), 0 0 0 1px rgba(212,181,106,.12);
+}
+#devPanel.hidden { display: none; }
+.dev-head {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+.dev-title { font-family: var(--font-kai); letter-spacing: 3px; font-size: 14px; color: var(--gold-bright); }
+.dev-fps { margin-left: auto; font-family: var(--font-mono); font-size: 10px; color: var(--paper-faint); }
+#btnDev { border-color: var(--gold); color: var(--gold-bright); }
+#btnDev.on { background: var(--gold); color: var(--ink); }
+.dev-tabs { display: flex; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--hairline); }
+.dtab {
+  background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--paper-faint); font-family: var(--font-kai); font-size: 12px;
+  letter-spacing: 2px; padding: 7px 10px; cursor: pointer;
+}
+.dtab:hover { color: var(--paper); }
+.dtab.active { color: var(--gold-bright); border-bottom-color: var(--gold); }
+#devBody { flex: 1; overflow-y: auto; padding: 8px 12px; }
+#devBody::-webkit-scrollbar { width: 4px; }
+#devBody::-webkit-scrollbar-thumb { background: var(--hairline); }
+#devLog {
+  max-height: 132px; overflow-y: auto; padding: 6px 12px;
+  border-top: 1px solid var(--hairline);
+  font-family: var(--font-mono); font-size: 10px; line-height: 1.8;
+}
+#devLog::-webkit-scrollbar { width: 4px; }
+#devLog::-webkit-scrollbar-thumb { background: var(--hairline); }
+.dev-log-line { color: var(--paper-dim); }
+.dev-log-line.new { color: var(--gold-bright); }
+.dev-cmd-grid { display: flex; flex-direction: column; gap: 6px; }
+.dev-cmd-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dev-cmd-name { font-family: var(--font-kai); font-size: 13px; color: var(--paper); width: 34px; flex: none; }
+.dev-sel {
+  background: var(--ink2); border: 1px solid var(--hairline); color: var(--paper);
+  font-family: var(--font-fang); font-size: 11px; padding: 4px 4px; border-radius: 3px; flex: 1; min-width: 64px;
+}
+.dev-num {
+  width: 64px; background: var(--ink2); border: 1px solid var(--hairline); color: var(--gold-bright);
+  font-family: var(--font-mono); font-size: 11px; padding: 4px 6px; border-radius: 3px; text-align: right;
+}
+.dev-btn {
+  background: var(--ink3); border: 1px solid var(--hairline); color: var(--paper);
+  font-family: var(--font-kai); font-size: 12px; letter-spacing: 2px;
+  padding: 4px 12px; border-radius: 3px; cursor: pointer;
+}
+.dev-btn:hover { border-color: var(--gold); color: var(--gold-bright); }
+.dev-btn.red { border-color: rgba(179,64,47,.6); color: var(--cinnabar); }
+.dev-btn.red:hover { border-color: var(--cinnabar); background: rgba(179,64,47,.14); }
+.dev-btn.jade { border-color: rgba(47,143,107,.55); color: var(--jade); }
+.dev-btn.jade:hover { border-color: var(--jade); background: rgba(47,143,107,.12); }
+.dev-sub { display: flex; gap: 2px; border-bottom: 1px solid var(--hairline); margin-bottom: 6px; }
+.dsub {
+  background: none; border: none; color: var(--paper-faint);
+  font-family: var(--font-kai); font-size: 12px; letter-spacing: 2px;
+  padding: 6px 10px; cursor: pointer; border-bottom: 2px solid transparent;
+}
+.dsub:hover { color: var(--paper); }
+.dsub.active { color: var(--gold-bright); border-bottom-color: var(--gold); }
+.dev-params { display: flex; flex-direction: column; }
+.dev-kv { width: 100%; border-collapse: collapse; }
+.dev-kv td { padding: 4px 4px; border-bottom: 1px dashed rgba(109,103,90,.25); }
+.dev-kv td:first-child { font-family: var(--font-kai); font-size: 12px; color: var(--paper-dim); width: 88px; }
+.dev-kv td:last-child { font-family: var(--font-mono); font-size: 11px; color: var(--gold-bright); text-align: right; }

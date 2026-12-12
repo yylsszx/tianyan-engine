@@ -653,6 +653,9 @@ fn query_stats() -> String {
         serde_json::json!({
             "tick": s.tick, "year": s.stats.year, "era": s.stats.era,
             "eraName": ty_civil::ERA_NAMES[s.stats.era as usize],
+            "climate": s.climate.state_of(s.tick).as_i8(),
+            "climateName": s.climate.state_of(s.tick).name(),
+            "climatePhase": s.climate.phase(s.tick),
             "pop": s.stats.pop, "civs": s.stats.civs, "settles": s.stats.settles,
             "tech": s.stats.tech_total, "wars": s.stats.wars,
             "entropy": s.stats.entropy, "gini": s.stats.gini_terr, "well": s.stats.well,
@@ -679,6 +682,7 @@ unsafe fn civ_brief(c: &Civ) -> serde_json::Value {
         "pop": c.pop, "terr": c.terr, "settles": c.settle_ids.len(),
         "tech": c.tech_list.len(), "atWar": c.at_war(),
         "warsFought": c.wars_fought, "founded": c.founded,
+        "mandate": c.mandate, "dynasty": c.dynasty,
     })
 }
 

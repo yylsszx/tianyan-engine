@@ -39,6 +39,15 @@ pub struct Civ {
     pub last_innov: u32,
     /// 待完成 L2 转移 (obs, act, logp)。
     pub pend: Option<(Vec<f32>, usize, f32)>,
+    // —— 王朝（dynasty.rs）：天命兴衰周期 ——
+    /// 天命（中央权威，0..1）。
+    pub mandate: f32,
+    /// 王朝世数（改元换代计数）。
+    pub dynasty: u32,
+    /// 当前王朝启运 tick（senescence 计时）。
+    pub dynasty_at: u32,
+    /// 盛世记史去重标记。
+    pub dynasty_mark: bool,
 }
 
 impl Civ {
@@ -78,6 +87,10 @@ impl Civ {
             fx: tech_fx(0),
             last_innov: 0,
             pend: None,
+            mandate: crate::dynasty::MANDATE_INIT,
+            dynasty: 0,
+            dynasty_at: tick,
+            dynasty_mark: true,
         }
     }
 

@@ -15,7 +15,7 @@ const MAIN = {
 
 async function boot() {
   try {
-    await tyBoot('wasm/tianyan-v5.wasm');
+    await tyBoot('wasm/tianyan-v6.wasm');
     const base = (Math.random() * 2147483647) | 0;
     // 开局择种：3 个候选各预演 200 tick，取人丁最旺者（研究可精确指定种子复现）
     let bestSeed = base, bestPop = -1;
@@ -95,6 +95,10 @@ function pollStats(t) {
     if (UI.inspectTab === 'nn' && t % 1000 < 40) uiRenderNnTab();
     MAIN.setStats = s;
   } catch (e) {}
+  // 开发者面板：fps / 每 tick 耗时实时读数
+  const df = el('devFps');
+  if (df) df.textContent = `${MAIN.fps.toFixed(0)} fps · ${MAIN.stepMs.toFixed(2)} ms/tick`;
+  if (DEV.open && t % 2000 < 40) devRefreshProbe();
 }
 
 /* ============ 输入绑定 ============ */
@@ -154,8 +158,8 @@ function bindUI() {
   el('btnShot').onclick = screenshot;
   el('btnRegen').onclick = regenWorld;
   el('seedInput').onkeydown = e => { if (e.key === 'Enter') regenWorld(); };
-  el('btnSettings').onclick = () => { el('settingsModal').classList.remove('hidden'); uiRenderParams('sim'); };
-  el('paramsClose').onclick = () => el('settingsModal').classList.add('hidden');
+  el('btnDev').onclick = () => devToggle();
+  el('btnDevClose').onclick = () => devToggle(false);
   el('btnCopilot').onclick = () => {
     const p = el('copilotPanel');
     p.classList.toggle('hidden');
@@ -164,12 +168,8 @@ function bindUI() {
   document.querySelectorAll('#inspectorTabs .itab').forEach(b => {
     b.onclick = () => uiSetTab(b.dataset.tab);
   });
-  document.querySelectorAll('.mini-tabs .itab').forEach(b => {
-    b.onclick = () => {
-      document.querySelectorAll('.mini-tabs .itab').forEach(x => x.classList.remove('active'));
-      b.classList.add('active');
-      uiRenderParams(b.dataset.stab);
-    };
+  document.querySelectorAll('#devTabs .dtab').forEach(b => {
+    b.onclick = () => devSetTab(b.dataset.dtab);
   });
   el('minimap').onclick = minimapJump;
   // 存档
@@ -205,6 +205,7 @@ function bindUI() {
       case 'f': case 'F': el('btnFull').click(); break;
       case 's': case 'S': screenshot(); break;
       case 'c': case 'C': el('btnCopilot').click(); break;
+      case 'd': case 'D': devToggle(); break;
       case 'h': case 'H': document.body.classList.toggle('hide-left'); document.body.classList.toggle('hide-right'); break;
       case 'l': case 'L': { const cur = (R.lens + 1) % 5; setLens(cur); break; }
       case '+': case '=': zoomAt(innerWidth / 2, innerHeight / 2, 1.25); break;

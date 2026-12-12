@@ -625,7 +625,8 @@ impl Sim {
             });
             let dmg = SIEGE_DMG
                 * (besiegers as f32).powf(1.5)
-                * (1.0 + self.civs[attacker].fx.mil * 0.5);
+                * (1.0 + self.civs[attacker].fx.mil * 0.5)
+                * (0.6 + 0.7 * self.civs[attacker].mandate); // 王朝：天命驱动围城之力
             self.settles[si].defense = (self.settles[si].defense - dmg).max(0.0);
             // 邑民震恐
             let (fx, fy) = (sx, sy);
@@ -738,7 +739,7 @@ impl Sim {
         best
     }
 
-    /// 邑陷落：格、民、档尽归胜者；失尽城邑者亡国。
+    /// 邑陷落：格、民、档尽归胜者；失尽城邑者亡国。陷落涨胜者天命、损败者天命。
     fn annex_settle(&mut self, si: usize, winner: usize) {
         if si >= self.settles.len() || !self.settles[si].alive {
             return;
@@ -747,6 +748,9 @@ impl Sim {
         if loser == winner || loser >= self.civs.len() || !self.civs[loser].alive {
             return;
         }
+        // 王朝：捷报涨天命，失邑损天命
+        self.civs[winner].mandate = (self.civs[winner].mandate + 0.08).min(1.0);
+        self.civs[loser].mandate = (self.civs[loser].mandate - 0.12).max(0.0);
         let (sx, sy) = (self.settles[si].x, self.settles[si].y);
         let won_tag = (winner + 1) as u16;
         // 城防重置（残破）

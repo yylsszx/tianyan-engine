@@ -59,6 +59,41 @@ impl Sim {
     }
 
     // ============ 感知辅具 ============
+
+    /// 最近的本国领土格（环形外扩搜索，半径 ≤40；思归反射用）。
+    pub fn nearest_own_territory(&self, x: i32, y: i32, civ: u16) -> Option<(i32, i32)> {
+        let tag = civ.wrapping_add(1);
+        let (w, h) = (self.world.w as i32, self.world.h as i32);
+        for r in 1..=40i32 {
+            let mut best: Option<(i32, i32)> = None;
+            let mut bd = i32::MAX;
+            for oy in -r..=r {
+                for ox in -r..=r {
+                    // 只扫外环
+                    if oy.abs() != r && ox.abs() != r {
+                        continue;
+                    }
+                    let (nx, ny) = (x + ox, y + oy);
+                    if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                        continue;
+                    }
+                    let i = (ny * w + nx) as usize;
+                    if self.territory[i] == tag {
+                        let d = ox.abs() + oy.abs();
+                        if d < bd {
+                            bd = d;
+                            best = Some((nx, ny));
+                        }
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        None
+    }
+
     pub fn cell_of(&self, x: f32, y: f32) -> usize {
         let xi = (x.max(0.0).floor() as u32).min(self.world.w - 1);
         let yi = (y.max(0.0).floor() as u32).min(self.world.h - 1);
@@ -406,6 +441,35 @@ impl Sim {
                         Purpose::Play => "奔逐嬉戏".to_string(),
                     };
                     return (step, thought);
+                }
+            }
+        }
+
+        // —— 2.5 身陷异邦而思归（边防管控闭环：无节之民不滞他国） ——
+        // 身处他国领土、非可出国之职、无进行中意图 → 每 6 决策发起一次思归，
+        // 归向本国最近领土（环外扩搜索）。修复：领土易主后被困之民长期滞留异邦。
+        {
+            let own_tag = self.agents[ai].civ.wrapping_add(1);
+            let role_idx = (self.agents[ai].role as usize).min(5);
+            if (self.tick + ai as u32) % 6 == 0
+                && self.agents[ai].mind.intent.is_none()
+                && self.territory[ci] != 0
+                && self.territory[ci] != own_tag
+                && !crate::ROLE_ABROAD[role_idx]
+            {
+                if let Some((hx, hy)) =
+                    self.nearest_own_territory(x, y, self.agents[ai].civ)
+                {
+                    self.set_intent(
+                        ai,
+                        Purpose::Home,
+                        (hx, hy),
+                        1,
+                        17,
+                        self.tick + 300,
+                        0,
+                    );
+                    return (self.step_toward(ai, hx, hy), "身在异邦，思归故土".into());
                 }
             }
         }

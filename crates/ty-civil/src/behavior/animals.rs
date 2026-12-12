@@ -115,7 +115,8 @@ impl Sim {
             let p = (0.18 + self.agents[ai].energy * 0.10)
                 * if kin_guard >= 2 { 0.5 } else { 1.0 };
             if self.rng.chance(p) {
-                let dmg = 0.12 + self.rng.f01() * 0.08;
+                // 寒纪狼饥而凶（天时调制：×1.0…1.27）
+                let dmg = (0.12 + self.rng.f01() * 0.08) * self.climate.wolf_mult(self.tick);
                 let (vx, vy) = (self.agents[ai].x, self.agents[ai].y);
                 let cell = self.cell_of(vx, vy);
                 let a = &mut self.agents[ai];

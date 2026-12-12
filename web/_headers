@@ -1,17 +1,10 @@
 # 版本化静态资源：可长缓存（改名即失效）
-/js/*-v5.js
+/js/*-v6.js
   Cache-Control: public, max-age=86400
-/wasm/tianyan-v5.wasm
+/wasm/tianyan-v6.wasm
   Cache-Control: public, max-age=86400
-/style-v5.css
+/style-v6.css
   Cache-Control: public, max-age=86400
-# 旧版资源已下线，保留短缓存过渡
-/js/*-v4.js
-  Cache-Control: public, max-age=3600
-/wasm/tianyan-v4.wasm
-  Cache-Control: public, max-age=3600
-/style-v4.css
-  Cache-Control: public, max-age=3600
 # 页面本身：永不缓存
 /
   Cache-Control: public, max-age=0, must-revalidate

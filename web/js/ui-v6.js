@@ -397,42 +397,171 @@ const PARAM_DEFS = {
   sys: [],
 };
 
-async function uiRenderParams(stab) {
+/* ============ 开发者模式（底层全开） ============ */
+
+const DEV = {
+  open: false,
+  tab: 'cmd',
+  group: 'sim',
+  log: [],
+};
+
+function devToggle(force) {
+  DEV.open = typeof force === 'boolean' ? force : !DEV.open;
+  el('devPanel').classList.toggle('hidden', !DEV.open);
+  el('btnDev').classList.toggle('on', DEV.open);
+  if (DEV.open) devSetTab(DEV.tab);
+}
+
+function devSetTab(tab) {
+  DEV.tab = tab;
+  document.querySelectorAll('#devTabs .dtab').forEach(b => {
+    b.classList.toggle('active', b.dataset.dtab === tab);
+  });
+  ({ cmd: devRenderCmd, params: devRenderParams, probe: devRenderProbe, sys: devRenderSys })[tab]();
+}
+
+function devLog(msg, ok = true) {
+  const y = (MAIN.lastStats && MAIN.lastStats.year) || 1;
+  DEV.log.unshift(`[${y}年] ${msg}`);
+  if (DEV.log.length > 30) DEV.log.length = 30;
+  const box = el('devLog');
+  box.innerHTML = DEV.log.map((m, i) =>
+    `<div class="dev-log-line ${i === 0 ? 'new' : ''}">${m}</div>`).join('');
+}
+
+function devRun(payload, label) {
+  const r = tyDevCmd(JSON.stringify(payload));
+  devLog(`${label} → ${r.msg}`, !!r.ok);
+  hint(`${label}：${r.msg}`, 2200);
+}
+
+/** 指令 tab：六术（宣战/议和/注战意/放狼/降大饥/降大疫）。 */
+function devRenderCmd() {
+  const body = el('devBody');
+  const civs = (MAIN.setStats && MAIN.setStats.civList) || [];
+  if (!civs.length) { body.innerHTML = '<div class="hint" style="padding:10px">邦国未成，无从施令。</div>'; return; }
+  const opts = civs.map(c => `<option value="${c.idx}">${c.name}</option>`).join('');
+  const sel = id => `<select id="${id}" class="dev-sel">${opts}</select>`;
+  body.innerHTML = `
+    <div class="dev-cmd-grid">
+      <div class="dev-cmd-row">
+        <span class="dev-cmd-name">宣战</span>${sel('warA')}${sel('warB')}
+        <button id="devWar" class="dev-btn red">兴师</button>
+      </div>
+      <div class="dev-cmd-row">
+        <span class="dev-cmd-name">议和</span>${sel('peaceA')}${sel('peaceB')}
+        <button id="devPeace" class="dev-btn jade">会盟</button>
+      </div>
+      <div class="dev-cmd-row">
+        <span class="dev-cmd-name">战意</span>${sel('heatA')}${sel('heatB')}
+        <input id="heatV" type="number" value="0.5" min="0" max="1" step="0.05" class="dev-num">
+        <button id="devHeat" class="dev-btn">注入</button>
+      </div>
+      <div class="dev-cmd-row">
+        <span class="dev-cmd-name">纵狼</span>
+        <input id="wolfN" type="number" value="5" min="1" max="40" step="1" class="dev-num">
+        <button id="devWolves" class="dev-btn">放狼</button>
+      </div>
+      <div class="dev-cmd-row">
+        <span class="dev-cmd-name">大饥</span>${sel('famCiv')}
+        <button id="devFamine" class="dev-btn red">降饥</button>
+      </div>
+      <div class="dev-cmd-row">
+        <span class="dev-cmd-name">大疫</span>${sel('plgCiv')}
+        <button id="devPlague" class="dev-btn red">降疫</button>
+      </div>
+    </div>
+    <div class="hint" style="padding:6px 10px">六术皆「天演旨意」：不改规则，只注入事件，史册如实记之。快捷键 D 开关此面板。</div>`;
+  const v = id => parseFloat(el(id).value) || 0;
+  const u = id => parseInt(el(id).value, 10) || 0;
+  el('devWar').onclick = () => devRun({ cmd: 'war', a: u('warA'), b: u('warB') }, '宣战');
+  el('devPeace').onclick = () => devRun({ cmd: 'peace', a: u('peaceA'), b: u('peaceB') }, '议和');
+  el('devHeat').onclick = () => devRun({ cmd: 'heat', a: u('heatA'), b: u('heatB'), v: v('heatV') }, '注战意');
+  el('devWolves').onclick = () => devRun({ cmd: 'wolves', n: u('wolfN') }, '放狼');
+  el('devFamine').onclick = () => devRun({ cmd: 'famine', civ: u('famCiv') }, '大饥');
+  el('devPlague').onclick = () => devRun({ cmd: 'plague', civ: u('plgCiv') }, '大疫');
+}
+
+/** 参数 tab：模拟/灵枢/疆域/世界四组，tyParamSet 即时生效。 */
+async function devRenderParams() {
+  const body = el('devBody');
+  const GROUP_NAMES = { sim: '模拟', nn: '灵枢', terr: '疆域', world: '世界' };
+  body.innerHTML = `
+    <div class="dev-sub">${Object.keys(GROUP_NAMES).map(g =>
+      `<button class="dsub ${g === DEV.group ? 'active' : ''}" data-g="${g}">${GROUP_NAMES[g]}</button>`).join('')}</div>
+    <div id="devParamsBody" class="dev-params"></div>`;
+  body.querySelectorAll('.dsub').forEach(b => b.onclick = () => { DEV.group = b.dataset.g; devRenderParams(); });
   const cfg = await tyParamsGet();
-  const body = el('paramsBody');
-  if (stab === 'sys') {
-    body.innerHTML = `
+  const stab = DEV.group;
+  const defs = PARAM_DEFS[stab] || [];
+  const holder = el('devParamsBody');
+  let html = '';
+  for (const [key, name, lo, hi] of defs) {
+    const val = cfg[stab][key];
+    html += `<div class="param-row"><label>${name} <span style="color:var(--paper-faint)">${stab}.${key}</span></label>
+      <input type="number" data-key="${stab}.${key}" value="${val}" step="${(hi - lo) / 100}" min="${lo}" max="${hi}"></div>`;
+  }
+  holder.innerHTML = html;
+  holder.querySelectorAll('input').forEach(inp => {
+    inp.onchange = () => {
+      const val = parseFloat(inp.value);
+      if (isNaN(val)) return;
+      inp.classList.add('dirty');
+      const r = tyParamSet(inp.dataset.key, val);
+      inp.classList.remove('dirty');
+      if (r === 1) hint('世界类参数已记，点「重演 ⟳」生效', 3000);
+      else { hint('已生效', 1200); devLog(`参数 ${inp.dataset.key} = ${val}`, true); }
+    };
+  });
+}
+
+/** 侦查 tab：引擎底层数据实时读数。 */
+function devRenderProbe() {
+  const body = el('devBody');
+  if (!MAIN.lastStats) { body.innerHTML = '<div class="hint" style="padding:10px">引擎未起。</div>'; return; }
+  const m = MAIN.lastStats, s = MAIN.setStats || {};
+  const wolves = tyWolves().length;
+  const fp = tyFingerprint();
+  const losses = tyLosses();
+  const last = losses.length ? losses[losses.length - 1] : null;
+  const rows = [
+    ['天历', `${m.year} 年 · tick ${m.tick}`],
+    ['天时', `${s.climateName ?? '平纪'}（相位 ${(s.climatePhase ?? 0.5).toFixed(2)}）`],
+    ['世界指纹', fp.slice(0, 16)],
+    ['民数', `${fmt(m.pop)}（峰值 ${fmt(m.peak)}）`],
+    ['邦 / 邑', `${m.civs} / ${m.settles}`],
+    ['狼', `${wolves} 匹`],
+    ['贸易边', `${m.tradeEdges} 条`],
+    ['领土格', `${fmt(m.terrCells)}`],
+    ['边防 / 远征', `${s.roleCounts ? s.roleCounts[4] || 0 : 0} 戍 · ${s.expedition ?? 0} 征`],
+    ['边防击杀 / 陷邑', `${s.borderKills ?? 0} / ${s.annexations ?? 0}`],
+    ['灵枢训练', `${m.losses} 批${last ? `（pg ${last.pg.toFixed(4)} · v ${last.v.toFixed(4)} · gnorm ${last.gnorm.toFixed(3)}）` : ''}`],
+    ['邦国天命', (s.civList || []).map(c => `${c.name} ${(c.mandate ?? 0).toFixed(2)}${(c.dynasty ?? 0) > 0 ? `·${c.dynasty}世` : ''}`).join('　') || '—'],
+  ];
+  body.innerHTML = `<table class="dev-kv">${rows.map(([k, v]) =>
+    `<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>`;
+}
+
+function devRefreshProbe() { if (DEV.open && DEV.tab === 'probe') devRenderProbe(); }
+
+/** 系统 tab：观感开关 + ABI 说明。 */
+function devRenderSys() {
+  const body = el('devBody');
+  body.innerHTML = `
+    <div class="dev-params">
     <label class="field"><span>复古滤镜</span><select id="sysFx"><option value="on">开</option><option value="off">关</option></select></label>
     <label class="field"><span>事件自动聚焦</span><select id="sysFocus"><option value="on">开</option><option value="off">关</option></select></label>
     <label class="field"><span>面板自适应折叠</span><select id="sysFold"><option value="on">开</option><option value="off">关</option></select></label>
-    <div class="hint" style="margin-top:8px">天演是研究引擎：全部状态可经 WASM ABI 读取（见「底层」页与 docs/API.md）。配方可经 JSONL 导出，种子确定可复现。</div>`;
-    body.querySelector('#sysFx').value = document.body.classList.contains('no-fx') ? 'off' : 'on';
-    body.querySelector('#sysFx').onchange = e => document.body.classList.toggle('no-fx', e.target.value === 'off');
-    body.querySelector('#sysFocus').value = R.autoFocus ? 'on' : 'off';
-    body.querySelector('#sysFocus').onchange = e => R.autoFocus = e.target.value === 'on';
-    body.querySelector('#sysFold').onchange = e => document.body.classList.toggle('auto-fold', e.target.value === 'on');
-    return;
-  }
-  const defs = PARAM_DEFS[stab] || [];
-  const group = stab === 'nn' ? 'nn' : stab === 'terr' ? 'terr' : stab === 'world' ? 'world' : 'sim';
-  let html = '';
-  for (const [key, name, lo, hi] of defs) {
-    const v = cfg[group][key];
-    html += `<div class="param-row"><label>${name} <span style="color:var(--paper-faint)">${group}.${key}</span></label>
-      <input type="number" data-key="${group}.${key}" value="${v}" step="${(hi - lo) / 100}" min="${lo}" max="${hi}"></div>`;
-  }
-  body.innerHTML = html;
-  body.querySelectorAll('input').forEach(inp => {
-    inp.onchange = async () => {
-      const v = parseFloat(inp.value);
-      if (isNaN(v)) return;
-      inp.classList.add('dirty');
-      const r = tyParamSet(inp.dataset.key, v);
-      inp.classList.remove('dirty');
-      if (r === 1) hint('世界类参数已记，点「重演 ⟳」生效', 3000);
-      else hint('已生效', 1200);
-    };
-  });
+    <label class="field"><span>天演历上限</span><select id="sysSpeed"><option value="4">1×</option><option value="16">4×</option><option value="64">16×</option><option value="256">⚡64×</option></select></label>
+    </div>
+    <div class="hint" style="padding:8px 10px">天演是研究引擎：全部状态可经 WASM ABI 读取（见「底层」页与 docs/API.md）。六术指令经 ty_dev_cmd 注入；参数经 ty_get_params / ty_param_set 直改引擎；种子确定可复现。</div>`;
+  body.querySelector('#sysFx').value = document.body.classList.contains('no-fx') ? 'off' : 'on';
+  body.querySelector('#sysFx').onchange = e => document.body.classList.toggle('no-fx', e.target.value === 'off');
+  body.querySelector('#sysFocus').value = R.autoFocus ? 'on' : 'off';
+  body.querySelector('#sysFocus').onchange = e => R.autoFocus = e.target.value === 'on';
+  body.querySelector('#sysFold').onchange = e => document.body.classList.toggle('auto-fold', e.target.value === 'on');
+  body.querySelector('#sysSpeed').onchange = e => MAIN.setSpeed(parseFloat(e.target.value));
 }
 
 /* ============ 提示 toast ============ */
