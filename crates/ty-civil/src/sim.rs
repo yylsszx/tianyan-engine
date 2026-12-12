@@ -66,6 +66,8 @@ pub struct Sim {
     pub next_agent_id: u32,
     /// id→agents 下标（稠密直查，免全表线性 find；死亡置 -1）。
     pub id_to_idx: Vec<i32>,
+    /// 疆界格缓存（军制巡戍用，每 64 tick 重建；不入档，重建即得）。
+    pub frontiers: Vec<Vec<u32>>,
 }
 
 impl Sim {
@@ -105,6 +107,8 @@ impl Sim {
             era: 0,
             next_agent_id: 0,
             id_to_idx: Vec::new(),
+            /// 疆界格缓存（军制巡戍用，每 64 tick 重建）。
+            frontiers: Vec::new(),
             cfg,
         };
         sim.init_tribes();
@@ -255,6 +259,7 @@ impl Sim {
                     infection: 0.0,
                     fear: 0.2,
                     needs: [0.4, 0.2, 0.2],
+                    role: 0,
                     traits,
                     skills: [0.0; 6],
                     mind: crate::behavior::Mind::default(),
@@ -349,7 +354,7 @@ impl Sim {
         }
     }
 
-    fn enemy_near(&self, x: u32, y: u32, civ: u16) -> bool {
+    pub fn enemy_near(&self, x: u32, y: u32, civ: u16) -> bool {
         let w = self.world.w as i32;
         let h = self.world.h as i32;
         for oy in -3..=3 {
@@ -479,6 +484,16 @@ impl Sim {
         self.prof("territory", |s| s.territory_tick());
         self.prof("civ", |s| s.civ_tick());
         self.prof("war", |s| s.war_tick());
+        // —— 军制：职业分野 / 边防管控 / 远征吞并 ——
+        if self.tick % 64 == 1 {
+            self.prof("roles", |s| s.roles_tick());
+        }
+        if self.tick % 4 == 2 {
+            self.prof("border", |s| s.border_tick());
+        }
+        if self.tick % 8 == 3 {
+            self.prof("exped", |s| s.expedition_tick());
+        }
         if self.tick % self.cfg.nn.train_every == 0 {
             self.prof("train", |s| s.train_pass());
         }
@@ -742,8 +757,8 @@ impl Sim {
             } else if self.settles[si].famine > 0 {
                 self.settles[si].famine = self.settles[si].famine.saturating_sub(1);
             }
-            // 防御衰减与繁荣
-            self.settles[si].defense = (self.settles[si].defense - 0.008).max(0.5);
+            // 防御衰减与繁荣（地板 0.15：围城可破至陷落线以下）
+            self.settles[si].defense = (self.settles[si].defense - 0.008).max(0.15);
             let (pros, s_pop, s_founded, s_name, s_x, s_y) = {
                 let s = &self.settles[si];
                 (
@@ -1279,6 +1294,12 @@ impl Sim {
         let wellb = if well_n > 0 { well / well_n as f32 } else { 0.0 };
         let civs_alive = self.civs.iter().filter(|c| c.alive).count() as u16;
         let settles_alive = self.settles.iter().filter(|s| s.alive).count() as u16;
+        // 远征军在役人数
+        self.stats.expedition = self
+            .agents
+            .iter()
+            .filter(|a| a.alive && a.role == 5)
+            .count() as u32;
         let tech_total: u16 = self
             .civs
             .iter()
@@ -1437,6 +1458,7 @@ pub fn fingerprint(&self) -> u64 {
                     infection: a.infection,
                     fear: a.fear,
                     needs: a.needs,
+                    role: a.role,
                     traits: a.traits.clone(),
                     skills: a.skills,
                     partner: a.partner,
@@ -1679,6 +1701,7 @@ pub fn fingerprint(&self) -> u64 {
                             infection: asv.infection,
                             fear: asv.fear,
                             needs: asv.needs,
+                            role: asv.role,
                             traits,
                             skills: asv.skills,
                             mind,
@@ -1729,6 +1752,7 @@ pub fn fingerprint(&self) -> u64 {
                 infection: asv.infection,
                 fear: asv.fear,
                 needs: asv.needs,
+                role: asv.role,
                 traits,
                 skills: asv.skills,
                 mind: crate::behavior::Mind::default(),
@@ -1798,6 +1822,9 @@ struct AgentSave {
     infection: f32,
     fear: f32,
     needs: [f32; 3],
+    /// 职业分野（0..5；旧档无此字段 → 0 民）。
+    #[serde(default)]
+    role: u8,
     traits: crate::behavior::Traits,
     skills: [f32; 6],
     partner: u32,

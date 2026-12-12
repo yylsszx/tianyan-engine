@@ -11,6 +11,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use ty_civil::chronicle::Event;
+use ty_civil::chronicle;
 use ty_civil::{Civ, Sim};
 use ty_core::config::Config;
 
@@ -211,15 +212,10 @@ unsafe fn refresh_all() {
             flags |= 32;
         }
         AGENT_AUX[base + 5] = flags;
-        AGENT_AUX[base + 6] = if a.age < 450.0 {
-            0
-        } else if a.age < a.max_age * 0.65 {
-            1
-        } else if a.age < a.max_age * 0.85 {
-            2
-        } else {
-            3
-        };
+        // age 桶（低 2 位）+ 职业分野（bits 3-5：0民1工2商3使4戍5征）
+        AGENT_AUX[base + 6] =
+            (if a.age < 450.0 { 0 } else if a.age < a.max_age * 0.65 { 1 } else if a.age < a.max_age * 0.85 { 2 } else { 3 })
+                | ((a.role.min(5) as u8) << 3);
         AGENT_AUX[base + 7] = (a.sleep_debt.clamp(0.0, 1.0) * 255.0) as u8;
         ai += 1;
     }
@@ -530,6 +526,121 @@ pub unsafe extern "C" fn ty_query(ptr: u32, len: u32) -> u32 {
     write_scratch(out.as_bytes())
 }
 
+// ============ 开发者指令（底层控制全开） ============
+
+/// 开发者指令端点：宣战/议和/注战意/放狼/降灾/檄文六术。
+/// 入参 JSON：{"cmd": "...", ...}；返回 {"ok": true, "msg": "..."}。
+#[no_mangle]
+pub unsafe extern "C" fn ty_dev_cmd(ptr: u32, len: u32) -> u32 {
+    let slice = slice_in(ptr, len);
+    let v: serde_json::Value = match serde_json::from_slice(slice) {
+        Ok(v) => v,
+        Err(_) => return write_scratch(b"{\"ok\":false,\"msg\":\"bad json\"}"),
+    };
+    let s = sim();
+    let cmd = v.get("cmd").and_then(|x| x.as_str()).unwrap_or("");
+    let get_u = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+    let msg = match cmd {
+        // 宣战：{"cmd":"war","a":0,"b":1}
+        "war" => {
+            let (a, b) = (get_u("a"), get_u("b"));
+            if a == b || a >= s.civs.len() || b >= s.civs.len() || !s.civs[a].alive || !s.civs[b].alive {
+                "邦国不存在或相同".to_string()
+            } else {
+                if !s.civs[a].war_with.contains(&(b as u16)) {
+                    s.civs[a].war_with.push(b as u16);
+                    s.civs[b].war_with.push(a as u16);
+                    s.civs[a].wars_fought += 1;
+                    s.civs[b].wars_fought += 1;
+                    s.heat[a][b] = s.heat[a][b].max(1.2);
+                    s.heat[b][a] = s.heat[a][b];
+                    let y = s.year();
+                    let na = s.civs[a].name.clone();
+                    let nb = s.civs[b].name.clone();
+                    chronicle!(s, 3, 3, 0, 0, a as i16, "{} 年，{} 与 {} 开战（天演旨意）。", y, na, nb);
+                }
+                "宣战已下".to_string()
+            }
+        }
+        // 议和：{"cmd":"peace","a":0,"b":1}
+        "peace" => {
+            let (a, b) = (get_u("a"), get_u("b"));
+            if a >= s.civs.len() || b >= s.civs.len() {
+                "邦国不存在".to_string()
+            } else {
+                s.civs[a].war_with.retain(|&x| x != b as u16);
+                s.civs[b].war_with.retain(|&x| x != a as u16);
+                s.heat[a][b] = 0.0;
+                s.heat[b][a] = 0.0;
+                let y = s.year();
+                let na = s.civs[a].name.clone();
+                let nb = s.civs[b].name.clone();
+                chronicle!(s, 4, 2, 0, 0, a as i16, "{} 年，{} 与{} 会盟罢兵（天演旨意）。", y, na, nb);
+                "罢兵已成".to_string()
+            }
+        }
+        // 注战意：{"cmd":"heat","a":0,"b":1,"v":0.5}
+        "heat" => {
+            let (a, b) = (get_u("a"), get_u("b"));
+            let val = v.get("v").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
+            if a >= ty_civil::HEAT_N || b >= ty_civil::HEAT_N {
+                "越界".to_string()
+            } else {
+                s.heat[a][b] = val;
+                s.heat[b][a] = val;
+                format!("战意注为 {:.2}", val)
+            }
+        }
+        // 放狼：{"cmd":"wolves","n":5}
+        "wolves" => {
+            let n = get_u("n").clamp(1, 40);
+            s.spawn_wolves(n as u8);
+            format!("纵{}狼于野", n)
+        }
+        // 大饥：{"cmd":"famine","civ":0}
+        "famine" => {
+            let ci = get_u("civ");
+            if ci >= s.civs.len() || !s.civs[ci].alive {
+                "邦国不存在".to_string()
+            } else if s.civs[ci].settle_ids.is_empty() {
+                "无邑可饥".to_string()
+            } else {
+                let ids = s.civs[ci].settle_ids.clone();
+                for &sid in &ids {
+                    s.settles[sid as usize].stock[4] = 0.0;
+                }
+                let y = s.year();
+                let cname = s.civs[ci].name.clone();
+                chronicle!(s, 6, 3, 0, 0, ci as i16, "{} 年，{} 岁大饥（天演旨意）。", y, cname);
+                "仓廪皆空".to_string()
+            }
+        }
+        // 大疫：{"cmd":"plague","civ":0}
+        "plague" => {
+            let ci = get_u("civ");
+            if ci >= s.civs.len() || !s.civs[ci].alive {
+                "邦国不存在".to_string()
+            } else {
+                let mut hit = 0;
+                for a in s.agents.iter_mut() {
+                    if a.alive && a.civ as usize == ci {
+                        a.health -= 0.5;
+                        a.infection = 0.5;
+                        hit += 1;
+                    }
+                }
+                let y = s.year();
+                let cname = s.civs[ci].name.clone();
+                chronicle!(s, 7, 3, 0, 0, ci as i16, "{} 年，{} 大疫，染者{}人（天演旨意）。", y, cname, hit);
+                format!("疫者{}人", hit)
+            }
+        }
+        _ => "未知指令".to_string(),
+    };
+    let out = serde_json::json!({"ok": true, "msg": msg}).to_string();
+    write_scratch(out.as_bytes())
+}
+
 fn query_stats() -> String {
     unsafe {
         let s = sim();
@@ -546,6 +657,12 @@ fn query_stats() -> String {
             "tech": s.stats.tech_total, "wars": s.stats.wars,
             "entropy": s.stats.entropy, "gini": s.stats.gini_terr, "well": s.stats.well,
             "peak": s.stats.pop_peak,
+            "roleCounts": s.stats.role_counts,
+            "roleNames": ty_civil::ROLE_NAMES,
+            "expedition": s.stats.expedition,
+            "borderKills": s.stats.border_kills,
+            "annexations": s.stats.annexations,
+            "conquests": s.stats.conquests,
             "losses": s.stats.losses.len(),
             "edges": s.trade_edges,
             "settleNames": s.settles.iter().filter(|st| st.alive)
@@ -742,6 +859,7 @@ unsafe fn agent_json(s: &Sim, ai: usize) -> serde_json::Value {
     });
     serde_json::json!({
         "id": a.id, "civ": a.civ, "civName": s.civs[a.civ as usize].name,
+        "role": a.role.min(5), "roleName": ty_civil::ROLE_NAMES[(a.role as usize).min(5)],
         "x": (a.x*10.0).round()/10.0, "y": (a.y*10.0).round()/10.0,
         "age": a.age as u32, "maxAge": a.max_age as u32,
         "female": a.female, "pregnant": a.pregnant > 0,

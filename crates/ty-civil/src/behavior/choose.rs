@@ -16,7 +16,7 @@ fn dir_char(p: Option<(i32, i32)>) -> char {
 impl Sim {
     // ============ 感知键 ============
 
-    /// 感知键（11 字节：饥/渴/食向/水向/亲邻/健/险/夜/庇/持物/河
+    /// 感知键（14 字节：饥/渴/食向/水向/亲邻/健/险/夜/庇/持物/河/职/境/战
     /// → FNV-1a u64，免逐 tick 字符串分配，跨平台确定性）。
     pub fn perception_key(&self, ai: usize, wolf_near: bool) -> u64 {
         let a = &self.agents[ai];
@@ -35,8 +35,25 @@ impl Sim {
             if a.home >= 0 && a.home_tile >= 0 && a.home_tile == self.cell_of(a.x, a.y) as i32 { b'S' } else { b'.' };
         let carry = if a.inv_wood >= 3 { b'W' } else if a.inv_stone >= 2 { b'T' } else if a.inv_food > 0.3 { b'F' } else { b'0' };
         let river = if self.world.river[self.cell_of(a.x, a.y)] > 0 { b'R' } else { b'.' };
+        // —— 军制维度（超级 Q 表升级：职业 × 处境 × 兵事皆入键） ——
+        // 职业：民c 工a 商m 使e 戍g 征x
+        let role_c = match a.role.min(5) {
+            0 => b'c', 1 => b'a', 2 => b'm', 3 => b'e', 4 => b'g', _ => b'x',
+        };
+        // 处境：本国 o／荒野 w／异邦 f
+        let where_c = {
+            let t = self.territory[self.cell_of(a.x, a.y)];
+            if t == 0 { b'w' } else if t == a.civ.wrapping_add(1) { b'o' } else { b'f' }
+        };
+        // 兵事：无战 .／战地 W（本国交战或身处敌境）
+        let war_c = if self.civs[a.civ as usize].at_war() && self.enemy_near(x.max(0) as u32, y.max(0) as u32, a.civ) {
+            b'W'
+        } else {
+            b'.'
+        };
         let bytes = [
             hunger, thirst, food_dir, water_dir, kin_near, health, danger, night_c, sheltered, carry, river,
+            role_c, where_c, war_c,
         ];
         crate::behavior::fnv1a(&bytes)
     }

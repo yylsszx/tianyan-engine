@@ -44,6 +44,34 @@ impl Sim {
         }
     }
 
+    /// 追加放狼（开发者指令用）。
+    pub fn spawn_wolves(&mut self, n: u8) {
+        let n = n as usize;
+        let w = self.world.w as i32;
+        let h = self.world.h as i32;
+        let mut placed = 0;
+        let mut tries = 0;
+        while placed < n && tries < 4000 {
+            tries += 1;
+            let x = self.rng.int(w as usize) as i32;
+            let y = self.rng.int(h as usize) as i32;
+            let i = (y * w + x) as usize;
+            if !self.world.land[i] {
+                continue;
+            }
+            if !matches!(self.world.biome[i], 4 | 5 | 3 | 6) {
+                continue;
+            }
+            self.wolves.push(Wolf {
+                x: x as f32 + 0.5,
+                y: y as f32 + 0.5,
+                hp: 1.0,
+                cd: 0,
+            });
+            placed += 1;
+        }
+    }
+
     /// 狼的一日：游走、袭人、被捕。
     pub fn wolves_tick(&mut self) {
         let w = self.world.w as i32;

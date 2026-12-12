@@ -89,6 +89,12 @@ fn main() {
             sim.stats.tech_total,
             ty_civil::ERA_NAMES[sim.stats.era as usize]
         );
+        let rc = sim.stats.role_counts;
+        eprintln!(
+            "职业 民{} 工{} 商{} 使{} 戍{} 征{} | 边防斩敌 {} | 邑陷 {} | 灭国 {}",
+            rc[0], rc[1], rc[2], rc[3], rc[4], sim.stats.expedition,
+            sim.stats.border_kills, sim.stats.annexations, sim.stats.conquests
+        );
         eprintln!("状态指纹 {:#x}", sim.fingerprint());
         eprintln!("--- 史记（最近 12 条）---");
         let tail: Vec<&ty_civil::chronicle::Event> = sim.events.iter().rev().take(12).collect();

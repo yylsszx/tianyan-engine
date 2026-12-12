@@ -228,6 +228,7 @@ impl Sim {
             infection: 0.0,
             fear: 0.3,
             needs: [0.4, 0.2, 0.2],
+            role: 0,
             traits,
             skills: [0.0; 6],
             mind: crate::behavior::Mind::default(),

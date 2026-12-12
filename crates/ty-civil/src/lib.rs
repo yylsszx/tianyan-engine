@@ -18,6 +18,7 @@ pub mod civ;
 pub mod culture;
 pub mod econ;
 pub mod metrics;
+pub mod military;
 pub mod settle;
 pub mod sim;
 pub mod terr;
@@ -47,6 +48,14 @@ pub const MAX_CIV: usize = 12;
 pub const HEAT_N: usize = 64;
 /// 大纪元名。
 pub const ERA_NAMES: [&str; 8] = ["洪荒", "垦拓", "聚落", "邦国", "争鸣", "典章", "大同", "陵谷"];
+
+// ============ 军制：职业分野 ============
+
+/// 职业代号：0民 1工 2商 3使 4戍（边防军）5征（远征军）。
+/// 民不出国；工不出邑域；商/使可持节出使他国；戍巡边；征伐国境之外。
+/// 可出国者（角色 → 是否许入他国领土）。
+pub const ROLE_NAMES: [&str; 6] = ["民", "工", "商", "使", "戍", "征"];
+pub const ROLE_ABROAD: [bool; 6] = [false, false, true, true, false, true];
 
 /// 幸福度（奖励信号基础）。
 pub fn wellbeing(a: &Agent) -> f32 {

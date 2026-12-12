@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <title>天演 TianYan · 纯涌现多文明研究引擎</title>
-<meta name="description" content="天演 TianYan — Rust→WASM 纯涌现多文明研究引擎：真实神经网络、联邦多层学习、复古像素中国古典色可视化。">
-<link rel="stylesheet" href="style-v4.css">
+<meta name="description" content="天演 TianYan — Rust→WASM 纯涌现多文明研究引擎：真实神经网络、联邦多层学习、军制边防远征、复古像素中国古典色可视化。">
+<link rel="stylesheet" href="style-v5.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231a1c22'/%3E%3Crect x='4' y='4' width='24' height='24' fill='%23b3402f'/%3E%3Ctext x='16' y='22' font-size='14' text-anchor='middle' fill='%23e8dcc0' font-family='serif'%3E天%3C/text%3E%3C/svg%3E">
 </head>
 <body>
@@ -41,13 +41,22 @@
     </div>
   </div>
   <div class="stats">
-    <span class="stat"><i>天历</i><b id="yearLabel">1</b></div>
+    <span class="stat"><i>天历</i><b id="yearLabel">1</b></span>
     <span class="stat"><i>民</i><b id="popLabel">0</b></span>
     <span class="stat"><i>邦</i><b id="civsLabel">0</b></span>
     <span class="stat"><i>邑</i><b id="settlesLabel">0</b></span>
     <span class="stat"><i>作</i><b id="techLabel">0</b></span>
-    <span class="stat"><i>战</i><b id="warsLabel">0</b></span>
+    <span class="stat" id="warStat"><i>战</i><b id="warsLabel">0</b></span>
     <span class="stat"><i>稔</i><b id="wellLabel">0</b></span>
+    <span class="stat mil" title="边防军在役"><i>戍</i><b id="guardLabel">0</b></span>
+    <span class="stat mil" title="远征军在役"><i>征</i><b id="expedLabel">0</b></span>
+    <span class="stat mil" title="城邑陷落累计"><i>陷</i><b id="annexLabel">0</b></span>
+    <span class="stat mil" title="灭国累计"><i>灭</i><b id="conqLabel">0</b></span>
+  </div>
+  <!-- 职业分野分布（民工商使戍征） -->
+  <div id="roleBar" class="role-bar" title="职业分野：民 工 商 使 戍 征">
+    <div id="roleBarFill"></div>
+    <div id="roleBarLabels"></div>
   </div>
   <div class="controls">
     <button id="btnPause" class="btn-icon" title="暂停/继续 (空格)">⏸</button>
@@ -58,6 +67,7 @@
       <button class="seg-btn" data-speed="16">4×</button>
       <button class="seg-btn" data-speed="32">8×</button>
       <button class="seg-btn" data-speed="64">16×</button>
+      <button class="seg-btn" data-speed="256">⚡64×</button>
     </div>
     <button id="btnStep" class="btn-icon" title="单步 (.)">▸|</button>
   </div>
@@ -73,10 +83,27 @@
     <button id="btnRegen" class="btn-icon" title="重演世界">⟳</button>
     <button id="btnFull" class="btn-icon" title="全屏 (F)">⛶</button>
     <button id="btnShot" class="btn-icon" title="截图 (S)">▣</button>
-    <button id="btnSettings" class="btn-icon" title="设置/参数">⚙</button>
+    <button id="btnDev" class="btn-icon dev-btn" title="开发者模式 (D)">开</button>
     <button id="btnCopilot" class="btn-icon copilot-btn" title="司天监 (C)">司</button>
   </div>
 </header>
+
+<!-- 开发者模式面板（全部底层控制） -->
+<section id="devPanel" class="hidden">
+  <div class="dev-head">
+    <span class="dev-title">开发者模式 · 底层全开</span>
+    <span id="devFps" class="dev-fps">— fps · — ms/tick</span>
+    <button id="btnDevClose" class="btn-icon tiny" title="收起 (D)">✕</button>
+  </div>
+  <div class="dev-tabs" id="devTabs">
+    <button class="dtab active" data-dtab="cmd">指令</button>
+    <button class="dtab" data-dtab="params">参数</button>
+    <button class="dtab" data-dtab="probe">侦查</button>
+    <button class="dtab" data-dtab="sys">系统</button>
+  </div>
+  <div id="devBody"></div>
+  <div id="devLog" class="dev-log"></div>
+</section>
 
 <!-- 左：邦国 -->
 <aside id="leftPanel">
@@ -102,11 +129,13 @@
 <footer id="bottomBar">
   <div id="ticker"><div id="tickerInner"></div></div>
   <div id="chartsRow">
-    <div class="chart-box"><label>民数</label><canvas id="chartPop" width="180" height="44"></canvas></div>
-    <div class="chart-box"><label>邦数</label><canvas id="chartCiv" width="120" height="44"></canvas></div>
-    <div class="chart-box"><label>作数</label><canvas id="chartTech" width="120" height="44"></canvas></div>
-    <div class="chart-box"><label>稔度</label><canvas id="chartWell" width="120" height="44"></canvas></div>
-    <div class="chart-box"><label>神经损失 pg/v/wm</label><canvas id="chartLoss" width="240" height="44"></canvas></div>
+    <div class="chart-box"><label>民数</label><canvas id="chartPop" width="180" height="44"></canvas><b id="chartPopVal" class="chart-val"></b></div>
+    <div class="chart-box"><label>邦数</label><canvas id="chartCiv" width="110" height="44"></canvas><b id="chartCivVal" class="chart-val"></b></div>
+    <div class="chart-box"><label>作数</label><canvas id="chartTech" width="110" height="44"></canvas><b id="chartTechVal" class="chart-val"></b></div>
+    <div class="chart-box"><label>稔度</label><canvas id="chartWell" width="110" height="44"></canvas><b id="chartWellVal" class="chart-val"></b></div>
+    <div class="chart-box"><label>战事</label><canvas id="chartWars" width="110" height="44"></canvas><b id="chartWarsVal" class="chart-val"></b></div>
+    <div class="chart-box"><label>熵/基尼</label><canvas id="chartSoc" width="130" height="44"></canvas></div>
+    <div class="chart-box"><label>神经损失 pg/v/wm</label><canvas id="chartLoss" width="200" height="44"></canvas></div>
   </div>
 </footer>
 
@@ -149,27 +178,6 @@
   </div>
 </div>
 
-<!-- 设置/参数 -->
-<div id="settingsModal" class="modal hidden">
-  <div class="modal-card wide">
-    <div class="modal-title">参数 · 全部底层旋钮</div>
-    <div class="modal-body">
-      <div class="tabs mini-tabs">
-        <button class="itab active" data-stab="sim">演化</button>
-        <button class="itab" data-stab="nn">神经</button>
-        <button class="itab" data-stab="terr">领土</button>
-        <button class="itab" data-stab="world">世界</button>
-        <button class="itab" data-stab="sys">系统</button>
-      </div>
-      <div id="paramsBody"></div>
-    </div>
-    <div class="modal-actions">
-      <span class="hint" id="paramsHint">修改世界类参数后需点「重演」生效。</span>
-      <button id="paramsClose" class="btn-ghost">合</button>
-    </div>
-  </div>
-</div>
-
 <!-- 存档工具 -->
 <div id="saveModal" class="modal hidden">
   <div class="modal-card">
@@ -185,10 +193,10 @@
   </div>
 </div>
 
-<script src="js/bridge-v4.js"></script>
-<script src="js/render-v4.js"></script>
-<script src="js/copilot-v4.js"></script>
-<script src="js/ui-v4.js"></script>
-<script src="js/main-v4.js"></script>
+<script src="js/bridge-v5.js"></script>
+<script src="js/render-v5.js"></script>
+<script src="js/copilot-v5.js"></script>
+<script src="js/ui-v5.js"></script>
+<script src="js/main-v5.js"></script>
 </body>
 </html>

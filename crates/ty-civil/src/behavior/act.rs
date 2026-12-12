@@ -24,13 +24,31 @@ impl Sim {
                 let ny = (ay + dy).clamp(0.5, (self.world.h - 1) as f32 - 0.5);
                 let ni = self.cell_of(nx, ny);
                 if self.world.passable(ni) && self.world.biome[ni] >= 1 {
-                    let a = &mut self.agents[ai];
-                    a.x = nx;
-                    a.y = ny;
-                    // 动量更新
-                    a.vx = a.vx * 0.6 + dx * 0.4;
-                    a.vy = a.vy * 0.6 + dy * 0.4;
-                    reward = 0.002; // 移动反馈（微正）
+                    // 边防管控：民不出国——自本国/荒野踏入他国领土须持节（商/使/征）。
+                    // 已身处他国者（领土易主之被困者）不受此限，纵其离去归国。
+                    let role = (self.agents[ai].role as usize).min(5);
+                    let dest = self.territory[ni];
+                    let own_tag = self.agents[ai].civ.wrapping_add(1);
+                    let origin_foreign = {
+                        let ot = self.territory[ci];
+                        ot != 0 && ot != own_tag
+                    };
+                    let blocked = dest != 0
+                        && dest != own_tag
+                        && !origin_foreign
+                        && !crate::ROLE_ABROAD[role];
+                    if blocked {
+                        reward = -0.03; // 界碑所阻（负反馈，Q 表学之）
+                        self.agents[ai].fear = (self.agents[ai].fear + 0.08).min(1.0);
+                    } else {
+                        let a = &mut self.agents[ai];
+                        a.x = nx;
+                        a.y = ny;
+                        // 动量更新
+                        a.vx = a.vx * 0.6 + dx * 0.4;
+                        a.vy = a.vy * 0.6 + dy * 0.4;
+                        reward = 0.002; // 移动反馈（微正）
+                    }
                 } else {
                     reward = -0.004; // 撞壁微罚
                 }

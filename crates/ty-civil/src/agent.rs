@@ -41,6 +41,9 @@ pub struct Agent {
     // —— 天演三需（归/尊/道） ——
     pub needs: [f32; 3],
 
+    // —— 军制：职业分野（0民 1工 2商 3使 4戍 5征） ——
+    pub role: u8,
+
     // —— 心灵 ——
     pub traits: Traits,
     pub skills: [f32; 6],

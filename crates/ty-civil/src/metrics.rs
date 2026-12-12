@@ -30,6 +30,17 @@ pub struct Stats {
     pub year: u32,
     pub era: u8,
     pub pop_peak: u32,
+    // —— 军制指标 ——
+    /// 职业人数 [民/工/商/使/戍/征]。
+    pub role_counts: [u32; 6],
+    /// 边防军格杀之敌。
+    pub border_kills: u32,
+    /// 城邑陷落次数。
+    pub annexations: u32,
+    /// 灭国次数。
+    pub conquests: u32,
+    /// 在役远征军人数。
+    pub expedition: u32,
     pub hist_pop: Vec<f32>,
     pub hist_civ: Vec<f32>,
     pub hist_tech: Vec<f32>,
@@ -52,6 +63,11 @@ impl Default for Stats {
             year: 0,
             era: 0,
             pop_peak: 0,
+            role_counts: [0; 6],
+            border_kills: 0,
+            annexations: 0,
+            conquests: 0,
+            expedition: 0,
             hist_pop: Vec::with_capacity(RING),
             hist_civ: Vec::with_capacity(RING),
             hist_tech: Vec::with_capacity(RING),
