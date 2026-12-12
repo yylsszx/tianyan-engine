@@ -20,7 +20,7 @@ pub mod social;
 pub mod vitals;
 
 pub use animals::Wolf;
-pub use mind::{Customs, Intent, Mind, QTable, ThoughtBuf};
+pub use mind::{Customs, Intent, Mind, QTable, ThoughtBuf, fnv1a};
 
 // ============ 时制 ============
 

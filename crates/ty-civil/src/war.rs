@@ -19,6 +19,25 @@ impl Sim {
                 self.heat[a][b] *= decay;
             }
         }
+        // 诊断：战意矩阵极值与领土规模
+        if std::env::var_os("TY_WAR").is_some() && self.tick % 2000 == 0 {
+            let mut mx = 0.0f32;
+            let mut who = (0usize, 0usize);
+            for a in 0..self.civs.len() {
+                for b in (a + 1)..self.civs.len() {
+                    if self.heat[a][b] > mx {
+                        mx = self.heat[a][b];
+                        who = (a, b);
+                    }
+                }
+            }
+            let terrs: Vec<u32> = self.civs.iter().map(|c| c.terr).collect();
+            let wars: Vec<usize> = self.civs.iter().map(|c| c.war_with.len()).collect();
+            eprintln!(
+                "[war] tick={} max_heat={:.3} ({},{}) terrs={:?} wars={:?}",
+                self.tick, mx, who.0, who.1, terrs, wars
+            );
+        }
         // 宣战
         let n_civ = self.civs.len();
         for a in 0..n_civ {
@@ -191,7 +210,7 @@ impl Sim {
                 // 伤亡：败方折损
                 let k = (cas_l.len() / 8 + 1).min(5);
                 for &vi in cas_l.iter().take(k) {
-                    self.agents[vi].alive = false;
+                    self.mark_dead(vi);
                     self.agents[vi].health = 0.0;
                 }
                 let cas = k;

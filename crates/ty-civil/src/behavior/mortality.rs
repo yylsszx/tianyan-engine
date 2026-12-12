@@ -32,9 +32,9 @@ impl Sim {
             )
         };
         // 终局 Q 更新（真实强化信号：死亡即巨额负酬）
-        if !key.is_empty() {
+        if key != 0 {
             let mind = &mut self.agents[ai].mind;
-            let row = mind.q.row_mut(&key);
+            let row = mind.q.row_mut(key);
             if la < row.q.len() {
                 row.q[la] += alpha * (-2.0 - row.q[la]);
             }
@@ -75,14 +75,14 @@ impl Sim {
                 b.needs[0] = (b.needs[0] - 0.15).max(0.0);
             }
         }
-        // 伴侣守寡
+        // 伴侣守寡（id 直查）
         if partner != 0 {
-            if let Some(p) = self.agents.iter_mut().find(|b| b.id == partner) {
-                p.partner = 0;
+            if let Some(pi) = self.agent_idx_of(partner) {
+                self.agents[pi].partner = 0;
             }
         }
 
-        self.agents[ai].alive = false;
+        self.mark_dead(ai);
 
         // 史记：寿终之宿老与殁于邦者入史
         let elder = age > max_age * 0.85;

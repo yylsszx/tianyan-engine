@@ -16,26 +16,29 @@ fn dir_char(p: Option<(i32, i32)>) -> char {
 impl Sim {
     // ============ 感知键 ============
 
-    /// 感知键（~16 字符：饥/渴/食向/水向/亲邻/健/险/夜/庇/持物）。
-    pub fn perception_key(&self, ai: usize, wolf_near: bool) -> String {
+    /// 感知键（11 字节：饥/渴/食向/水向/亲邻/健/险/夜/庇/持物/河
+    /// → FNV-1a u64，免逐 tick 字符串分配，跨平台确定性）。
+    pub fn perception_key(&self, ai: usize, wolf_near: bool) -> u64 {
         let a = &self.agents[ai];
         let x = a.x.floor() as i32;
         let y = a.y.floor() as i32;
-        let hunger = if a.energy < 0.20 { "2" } else if a.energy < 0.42 { "1" } else { "0" };
-        let thirst = if a.hydration < 0.20 { "2" } else if a.hydration < 0.38 { "1" } else { "0" };
-        let food_dir = dir_char(self.nearest_food(x, y, SIGHT));
-        let water_dir = dir_char(self.nearest_water(x, y, SIGHT));
-        let kin_near = if self.kin_within(ai, 4) { "K" } else { "." };
-        let health = ((a.health.max(0.0) * 8.0) as u8).min(8).to_string();
-        let danger = if wolf_near { "D" } else if self.wolf_within(x, y, 6) { "d" } else { "." };
+        let hunger = if a.energy < 0.20 { b'2' } else if a.energy < 0.42 { b'1' } else { b'0' };
+        let thirst = if a.hydration < 0.20 { b'2' } else if a.hydration < 0.38 { b'1' } else { b'0' };
+        let food_dir = if self.nearest_food(x, y, SIGHT).is_some() { b'V' } else { b'O' };
+        let water_dir = if self.nearest_water(x, y, SIGHT).is_some() { b'V' } else { b'O' };
+        let kin_near = if self.kin_within(ai, 4) { b'K' } else { b'.' };
+        let health = ((a.health.max(0.0) * 8.0) as u8).min(8) + b'0';
+        let danger = if wolf_near { b'D' } else if self.wolf_within(x, y, 6) { b'd' } else { b'.' };
         let t_day = self.tick % crate::behavior::DAY;
-        let night_c = if t_day >= crate::behavior::NIGHT_AT || t_day < crate::behavior::DAWN_AT { "N" } else { "D" };
-        let sheltered = if a.home >= 0 && a.home_tile >= 0 && a.home_tile == self.cell_of(a.x, a.y) as i32 { "S" } else { "." };
-        let carry = if a.inv_wood >= 3 { "W" } else if a.inv_stone >= 2 { "T" } else if a.inv_food > 0.3 { "F" } else { "0" };
-        let river = if self.world.river[self.cell_of(a.x, a.y)] > 0 { "R" } else { "." };
-        format!(
-            "{hunger}{thirst}{food_dir}{water_dir}{kin_near}{health}{danger}{night_c}{sheltered}{carry}{river}"
-        )
+        let night_c = if t_day >= crate::behavior::NIGHT_AT || t_day < crate::behavior::DAWN_AT { b'N' } else { b'D' };
+        let sheltered =
+            if a.home >= 0 && a.home_tile >= 0 && a.home_tile == self.cell_of(a.x, a.y) as i32 { b'S' } else { b'.' };
+        let carry = if a.inv_wood >= 3 { b'W' } else if a.inv_stone >= 2 { b'T' } else if a.inv_food > 0.3 { b'F' } else { b'0' };
+        let river = if self.world.river[self.cell_of(a.x, a.y)] > 0 { b'R' } else { b'.' };
+        let bytes = [
+            hunger, thirst, food_dir, water_dir, kin_near, health, danger, night_c, sheltered, carry, river,
+        ];
+        crate::behavior::fnv1a(&bytes)
     }
 
     // ============ 感知辅具 ============
@@ -998,7 +1001,7 @@ impl Sim {
         let key_owned = key;
         {
             let mind = &mut self.agents[ai].mind;
-            let row = mind.q.row_mut(&key_owned);
+            let row = mind.q.row_mut(key_owned);
             row.tried += 1;
         }
 
@@ -1016,7 +1019,7 @@ impl Sim {
                 cands = vec![0, 1, 2, 3, 4, 5, 6, 7];
             }
             if untried {
-                let row = self.agents[ai].mind.q.row(&key_owned).cloned();
+                let row = self.agents[ai].mind.q.row(key_owned).cloned();
                 if let Some(row) = row {
                     let fresh: Vec<u8> = cands
                         .iter()
@@ -1046,7 +1049,7 @@ impl Sim {
 
         // 贪心 argmax（+ 手艺引力 + 新颖种子）
         let has_blade = civ_tech & (1 << 2) != 0;
-        let row = self.agents[ai].mind.q.row(&key_owned).cloned();
+        let row = self.agents[ai].mind.q.row(key_owned).cloned();
         let mut best_a = 3u8;
         let mut best_v = f32::MIN;
         if let Some(row) = row {
@@ -1150,7 +1153,8 @@ impl Sim {
     }
 
     pub fn agent_pos_of(&self, id: u32) -> Option<(i32, i32)> {
-        let a = self.agents.iter().find(|a| a.alive && a.id == id)?;
+        let i = self.agent_idx_of(id)?;
+        let a = &self.agents[i];
         Some((a.x.floor() as i32, a.y.floor() as i32))
     }
 
@@ -1199,29 +1203,35 @@ impl Sim {
     fn kin_on_water(&self, ai: usize, r: i32) -> Option<(i32, i32)> {
         let a = &self.agents[ai];
         let (x, y) = (a.x.floor() as i32, a.y.floor() as i32);
-        for b in self.agents.iter() {
-            if !b.alive || b.id == a.id {
-                continue;
+        let (am, af, pm, ch, a_id) = (a.mother, a.father, a.partner, a.children.clone(), a.id);
+        let mut hit: Option<(i32, i32)> = None;
+        self.for_each_agent_near(x, y, r, |s, bi| {
+            if hit.is_some() {
+                return;
             }
-            let is_kin = (b.mother == a.mother && a.mother != 0)
-                || b.id == a.mother
-                || b.id == a.father
-                || a.children.contains(&b.id)
-                || (b.id == a.partner && a.partner != 0);
+            let b = &s.agents[bi];
+            if !b.alive || b.id == a_id {
+                return;
+            }
+            let is_kin = (b.mother == am && am != 0)
+                || b.id == am
+                || b.id == af
+                || ch.contains(&b.id)
+                || (b.id == pm && pm != 0);
             if !is_kin {
-                continue;
+                return;
             }
             let (bx, by) = (b.x.floor() as i32, b.y.floor() as i32);
             if (bx - x).abs() + (by - y).abs() > r {
-                continue;
+                return;
             }
-            let bi = self.cell_of(b.x, b.y);
-            let wb = self.world.biome[bi];
-            if wb == 0 || wb == 1 || wb == 6 || (self.world.land[bi] && self.world.river[bi] > 0) {
-                return Some((bx, by));
+            let bi_cell = s.cell_of(b.x, b.y);
+            let wb = s.world.biome[bi_cell];
+            if wb == 0 || wb == 1 || wb == 6 || (s.world.land[bi_cell] && s.world.river[bi_cell] > 0) {
+                hit = Some((bx, by));
             }
-        }
-        None
+        });
+        hit
     }
 
     fn hungry_kin_within(&self, ai: usize, r: i32) -> bool {
@@ -1248,7 +1258,8 @@ impl Sim {
         let mut best: Option<(i32, i32)> = None;
         let mut bd = i32::MAX;
         for &(fid, _) in &a.friends {
-            if let Some(b) = self.agents.iter().find(|b| b.alive && b.id == fid) {
+            if let Some(bi) = self.agent_idx_of(fid) {
+                let b = &self.agents[bi];
                 let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
                 if d < bd {
                     bd = d;

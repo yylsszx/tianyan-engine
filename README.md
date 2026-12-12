@@ -71,12 +71,30 @@ cargo run --release -p ty-cli -- --steps 5000 --seed 7 --chronicle > chronicle.t
 
 CLI 会输出每 4 tick 的指标行（人口/邦国/聚落/发明/战争/熵/基尼/幸福度/纪元）与完整史记，退出时打印状态指纹。用法详见 docs/API.md。
 
+### 诊断档位（常闭零开销）
+
+```bash
+TY_PROF=1 tianyan --steps 30000    # 每 2k tick 打印各阶段耗时占比（性能回归排查）
+TY_WAR=1  tianyan --steps 30000    # 每 2k tick 打印战意极值/领土/交战矩阵（动力学体检）
+```
+
+### 2.1 长程稳定性修复记录（v0.2）
+
+长程（≥30k tick）观察暴露并修复了四个隐性缺陷：
+
+1. **确定性破坏**：民俗池用 std HashMap（每进程随机迭代序）→ 换 BTreeMap，同种子跨进程轨迹与指纹完全一致；
+2. **社交层 O(n²) 塌陷**：分食/交友/求偶/授艺对全 agents 表线性扫描，人口 2k 后吞吐从 278 → 41 tick/s 持续恶化 → 空间哈希 + id→下标稠密映射直查，吞吐恢复线性；
+3. **世界僵死**：领土 claim 值永不衰减，边界一旦固化（claim≥0.30 永不可争夺）战意恒 0——3 万 tick 零战争、零邦国兴亡 → 每 16 tick 批量衰减 ~0.99993/tick（前沿约 2k tick 一轮换主），战争/会盟/兴亡周期性出现；
+4. **CI 静默失效**：deploy.yml 触发分支名损坏（`ain]`），push 从不触发部署 → 修为 `[main]`。
+
+另：感知键 Q 表由 String 键改为 FNV-1a u64 键（免逐 tick 字符串分配，代理阶段提速 ~21%），web 资源版本 v3 → v4（缓存击穿）。
+
 ### 3. 本地起 Web 前端
 
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo build --release -p ty-wasm --target wasm32-unknown-unknown
-cp target/wasm32-unknown-unknown/release/ty_wasm.wasm web/wasm/
+cp target/wasm32-unknown-unknown/release/ty_wasm.wasm web/wasm/tianyan-v4.wasm
 
 cd web
 python3 -m http.server 8000     # 或：npx serve .

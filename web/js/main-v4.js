@@ -15,7 +15,7 @@ const MAIN = {
 
 async function boot() {
   try {
-    await tyBoot('wasm/tianyan-v3.wasm');
+    await tyBoot('wasm/tianyan-v4.wasm');
     const base = (Math.random() * 2147483647) | 0;
     // 开局择种：3 个候选各预演 200 tick，取人丁最旺者（研究可精确指定种子复现）
     let bestSeed = base, bestPop = -1;

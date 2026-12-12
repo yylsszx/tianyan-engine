@@ -15,6 +15,13 @@ use ty_core::rng::Rng;
 use ty_neural::{AcNet, Hp, Trans};
 use ty_world::World;
 
+// ====== TY_PROF：分阶段耗时剖析（临时诊断插桩，常闭零开销） ======
+struct Prof {
+    acc: Vec<(String, (f64, u64))>,
+    print_at: u32,
+}
+static PROF: std::sync::Mutex<Prof> = std::sync::Mutex::new(Prof { acc: Vec::new(), print_at: 0 });
+
 pub struct Sim {
     pub cfg: Config,
     pub world: World,
@@ -57,6 +64,8 @@ pub struct Sim {
     pub heat: [[f32; crate::HEAT_N]; crate::HEAT_N],
     pub era: u8,
     pub next_agent_id: u32,
+    /// id→agents 下标（稠密直查，免全表线性 find；死亡置 -1）。
+    pub id_to_idx: Vec<i32>,
 }
 
 impl Sim {
@@ -95,10 +104,12 @@ impl Sim {
             heat: [[0.0; crate::HEAT_N]; crate::HEAT_N],
             era: 0,
             next_agent_id: 0,
+            id_to_idx: Vec::new(),
             cfg,
         };
         sim.init_tribes();
         sim.init_wolves();
+        sim.rebuild_id_map();
         sim.rebuild_near_grid();
         sim.recount_pop();
         sim.sample_metrics();
@@ -403,44 +414,79 @@ impl Sim {
 
     // —— 主循环（The Human Box 管线：世界 → 聚落 → 民十段 → 狼 → 领土 → 邦国 → 战）——
 
-    pub fn step(&mut self) {
-        self.tick += 1;
-        self.cell_count.fill(0);
-        // 增量清空：只清上 tick 之占格（典型 < 2k 格而非 41k）
-        for &c in &self.occupied_cells {
-            self.cell_agents[c as usize].clear();
-        }
-        self.occupied_cells.clear();
-        for (ai, a) in self.agents.iter().enumerate() {
-            if a.alive {
-                let i = self.cell_idx_f(a.x, a.y) as u32;
-                self.cell_count[i as usize] += 1;
-                self.cell_agents[i as usize].push(ai as u32);
-                self.occupied_cells.push(i);
+    // ====== TY_PROF：分阶段耗时剖析入口 ======
+    fn prof(&mut self, name: &str, f: impl FnOnce(&mut Self)) {
+        let enable = std::env::var_os("TY_PROF").is_some();
+        let t = if enable { Some(std::time::Instant::now()) } else { None };
+        f(self);
+        if let Some(t0) = t {
+            let dt = t0.elapsed().as_secs_f64();
+            let mut p = PROF.lock().unwrap();
+            let e = p.acc.iter_mut().find(|(k, _)| k == name);
+            match e {
+                Some((_, v)) => {
+                    v.0 += dt;
+                    v.1 += 1;
+                }
+                None => p.acc.push((name.to_string(), (dt, 1))),
+            }
+            let base = if p.print_at == 0 { p.print_at = self.tick; self.tick } else { p.print_at };
+            if self.tick - base >= 2000 {
+                let total: f64 = p.acc.iter().map(|(_, v)| v.0).sum();
+                if total > 0.0 {
+                    let mut rows: Vec<(&String, &(f64, u64))> = p.acc.iter().map(|(k, v)| (k, v)).collect();
+                    rows.sort_by(|a, b| b.1 .0.partial_cmp(&a.1 .0).unwrap());
+                    eprintln!("=== PROF @tick {}..{}（{:.2}s/tick）===", base, self.tick, total / (self.tick - base) as f64);
+                    for (k, v) in rows.iter().take(12) {
+                        eprintln!("  {:<10} {:>7.2}s  {:>5.1}%  n={}", k, v.0, v.0 / total * 100.0, v.1);
+                    }
+                }
+                p.acc.clear();
+                p.print_at = self.tick;
             }
         }
-        if self.tick % 8 == 0 {
-            self.rebuild_near_grid();
-        }
+    }
+
+    pub fn step(&mut self) {
+        self.tick += 1;
+        self.prof("grid", |s| {
+            s.cell_count.fill(0);
+            // 增量清空：只清上 tick 之占格（典型 < 2k 格而非 41k）
+            for &c in &s.occupied_cells {
+                s.cell_agents[c as usize].clear();
+            }
+            s.occupied_cells.clear();
+            for (ai, a) in s.agents.iter().enumerate() {
+                if a.alive {
+                    let i = s.cell_idx_f(a.x, a.y) as u32;
+                    s.cell_count[i as usize] += 1;
+                    s.cell_agents[i as usize].push(ai as u32);
+                    s.occupied_cells.push(i);
+                }
+            }
+            if s.tick % 8 == 0 {
+                s.rebuild_near_grid();
+            }
+        });
         if self.tick % self.cfg.sim.trade_every == 0 {
-            self.trade_pass();
+            self.prof("trade", |s| s.trade_pass());
         }
-        self.settle_tick();
-        self.agent_tick();
-        self.wolves_tick();
+        self.prof("settle", |s| s.settle_tick());
+        self.prof("agents", |s| s.agent_tick());
+        self.prof("wolves", |s| s.wolves_tick());
         self.recount_pop();
-        self.world_tick();
-        self.territory_tick();
-        self.civ_tick();
-        self.war_tick();
+        self.prof("world", |s| s.world_tick());
+        self.prof("territory", |s| s.territory_tick());
+        self.prof("civ", |s| s.civ_tick());
+        self.prof("war", |s| s.war_tick());
         if self.tick % self.cfg.nn.train_every == 0 {
-            self.train_pass();
+            self.prof("train", |s| s.train_pass());
         }
         if self.tick % self.cfg.nn.sync_every == 0 {
-            self.customs_pass();
+            self.prof("customs", |s| s.customs_pass());
         }
         if self.tick % 4 == 0 {
-            self.sample_metrics();
+            self.prof("metrics", |s| s.sample_metrics());
         }
     }
 
@@ -464,8 +510,6 @@ impl Sim {
             }
         }
     }
-
-    // —— 民的一日 ——
 
     // —— 民的一日（The Human Box 十段管线，休眠者仅体液） ——
 
@@ -565,13 +609,13 @@ impl Sim {
 
     /// Q 结算：上笔 (key, act) 的 TD 更新（真实表格式强化学习）。
     fn q_settle(&mut self, ai: usize, wolf_dist: i32) {
-        let key = self.agents[ai].mind.last_key.clone();
-        if key.is_empty() {
+        let key = self.agents[ai].mind.last_key;
+        if key == 0 {
             return;
         }
         let la = self.agents[ai].mind.last_a as usize;
         let next_key = self.perception_key(ai, wolf_dist >= 0 && wolf_dist < 6);
-        let best_next = self.agents[ai].mind.q.best_value(&next_key);
+        let best_next = self.agents[ai].mind.q.best_value(next_key);
         // 懒惰惩罚校准（THB calibrated laziness penalty）
         let mut r = self.agents[ai].mind.pending_r;
         if r > 0.0 && r < 0.006 {
@@ -581,7 +625,7 @@ impl Sim {
         let gamma = (0.82 + self.agents[ai].traits.curiosity * 0.12).clamp(0.82, 0.94);
         let curiosity = self.agents[ai].traits.curiosity;
         let first = {
-            let row = self.agents[ai].mind.q.row(&key);
+            let row = self.agents[ai].mind.q.row(key);
             row.map(|r| r.tried <= 1).unwrap_or(true)
         };
         let novelty = if first && r >= 0.0 {
@@ -592,7 +636,7 @@ impl Sim {
         let td = r + novelty + gamma * best_next;
         {
             let mind = &mut self.agents[ai].mind;
-            let row = mind.q.row_mut(&key);
+            let row = mind.q.row_mut(key);
             if la < row.q.len() {
                 row.q[la] += alpha * (td - row.q[la]);
             }
@@ -600,6 +644,41 @@ impl Sim {
         self.agents[ai].mind.pending_r = 0.0;
     }
 
+
+    /// 重建 id→下标映射（初始化/读档后用；出生增量 push，死亡置 -1）。
+    pub fn rebuild_id_map(&mut self) {
+        self.id_to_idx.clear();
+        self.id_to_idx.resize(self.next_agent_id as usize, -1);
+        for (i, a) in self.agents.iter().enumerate() {
+            if a.alive {
+                self.id_to_idx[a.id as usize] = i as i32;
+            }
+        }
+    }
+
+    /// 按 id 直查活着的 agent 下标。
+    pub fn agent_idx_of(&self, id: u32) -> Option<usize> {
+        let i = *self.id_to_idx.get(id as usize)?;
+        if i < 0 {
+            return None;
+        }
+        let i = i as usize;
+        // 防御：映射失真时回退线性查（保正确性）
+        if self.agents.get(i).map(|a| a.alive && a.id == id) != Some(true) {
+            return self.agents.iter().position(|a| a.alive && a.id == id);
+        }
+        Some(i)
+    }
+
+    /// 死亡登记（含 id 映射失效；mortality/war 共用）。
+    pub fn mark_dead(&mut self, ai: usize) {
+        if let Some(id) = self.agents.get(ai).map(|a| a.id) {
+            if (id as usize) < self.id_to_idx.len() {
+                self.id_to_idx[id as usize] = -1;
+            }
+        }
+        self.agents[ai].alive = false;
+    }
 
     pub fn recount_pop(&mut self) {
         for s in self.settles.iter_mut() {
@@ -1425,7 +1504,7 @@ pub fn fingerprint(&self) -> u64 {
                         .customs
                         .pool
                         .iter()
-                        .map(|(k, v)| QRowSave { key: k.clone(), q: v.clone() })
+                        .map(|(k, v)| QRowSave { key: *k, q: v.clone() })
                         .collect(),
                 })
                 .collect(),
@@ -1521,7 +1600,7 @@ pub fn fingerprint(&self) -> u64 {
             civ.wars_fought = cs.wars_fought;
             civ.last_innov = cs.last_innov;
             for row in &cs.customs {
-                civ.customs.pool.insert(row.key.clone(), row.q.clone());
+                civ.customs.pool.insert(row.key, row.q.clone());
             }
             civ.refresh_tech();
             sim.civs.push(civ);
@@ -1578,7 +1657,7 @@ pub fn fingerprint(&self) -> u64 {
                 if let Some(row) = sim.civs[civ_idx].customs.pool.values().next() {
                     let mut mind = crate::behavior::Mind::default();
                     if let Some(k) = sim.civs[civ_idx].customs.pool.keys().next() {
-                        let m = mind.q.row_mut(k);
+                        let m = mind.q.row_mut(*k);
                         for (i, v) in row.iter().enumerate() {
                             if i < m.q.len() {
                                 m.q[i] = *v;
@@ -1681,6 +1760,7 @@ pub fn fingerprint(&self) -> u64 {
             });
         }
         sim.rebuild_near_grid();
+        sim.rebuild_id_map();
         sim.recount_pop();
         Ok(sim)
     }
@@ -1698,7 +1778,7 @@ struct WolfSave {
 
 #[derive(Serialize, Deserialize)]
 struct QRowSave {
-    key: String,
+    key: u64,
     q: Vec<f32>,
 }
 

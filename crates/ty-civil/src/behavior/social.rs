@@ -35,52 +35,60 @@ impl Sim {
             }
         }
 
-        // —— 分食分水（富余者予贫亲，2.5 格内）
+        // —— 分食分水（富余者予贫亲，2.5 格内；空间哈希免全表扫）
         let (e, hy) = (self.agents[ai].energy, self.agents[ai].hydration);
         if e > 0.75 || hy > 0.75 {
-            let mut done = false;
-            for bj in 0..self.agents.len() {
-                if done {
-                    break;
+            let (am, af, pm, ch, ai_id, inv_food, inv_water) = {
+                let a = &self.agents[ai];
+                (a.mother, a.father, a.partner, a.children.clone(), a.id, a.inv_food, a.inv_water)
+            };
+            let mut target: Option<(usize, bool)> = None;
+            self.for_each_agent_near(x, y, 2, |s, bj| {
+                if target.is_some() {
+                    return;
                 }
-                let b = &self.agents[bj];
-                if !b.alive || b.id == id {
-                    continue;
+                let b = &s.agents[bj];
+                if !b.alive || b.id == ai_id {
+                    return;
                 }
-                let is_kin = (b.mother == self.agents[ai].mother && self.agents[ai].mother != 0)
-                    || b.id == self.agents[ai].mother
-                    || b.id == self.agents[ai].father
-                    || self.agents[ai].children.contains(&b.id)
-                    || (b.id == self.agents[ai].partner && self.agents[ai].partner != 0);
+                let is_kin = (b.mother == am && am != 0)
+                    || b.id == am
+                    || b.id == af
+                    || ch.contains(&b.id)
+                    || (b.id == pm && pm != 0);
                 if !is_kin {
-                    continue;
+                    return;
                 }
                 let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
                 if d > 2 {
-                    continue;
+                    return;
                 }
-                if b.energy < 0.30 && self.agents[ai].inv_food > 0.15 {
+                if b.energy < 0.30 && inv_food > 0.15 {
+                    target = Some((bj, true));
+                } else if b.hydration < 0.30 && inv_water > 1 {
+                    target = Some((bj, false));
+                }
+            });
+            if let Some((bj, food)) = target {
+                if food {
                     let give = self.agents[ai].inv_food.min(0.16);
                     self.agents[ai].inv_food -= give;
                     self.agents[ai].energy -= 0.02;
-                    let b2 = &mut self.agents[bj];
-                    b2.inv_food += give;
-                    done = true;
-                } else if b.hydration < 0.30 && self.agents[ai].inv_water > 1 {
+                    self.agents[bj].inv_food += give;
+                } else {
                     self.agents[ai].inv_water -= 1;
-                    let b2 = &mut self.agents[bj];
-                    b2.hydration = (b2.hydration + 0.22).min(1.0);
-                    done = true;
+                    self.agents[bj].hydration = (self.agents[bj].hydration + 0.22).min(1.0);
                 }
             }
         }
 
-        // —— 友谊升降（邻者信增，久未见者渐忘）
+        // —— 友谊升降（邻者信增，久未见者渐忘；id 直查免全表扫）
         if self.tick % 64 == (id % 64) as u32 {
             let mut friends = self.agents[ai].friends.clone();
             let mut changed = false;
             for (fid, trust) in friends.iter_mut() {
-                if let Some(b) = self.agents.iter().find(|b| b.alive && b.id == *fid) {
+                if let Some(bi) = self.agent_idx_of(*fid) {
+                    let b = &self.agents[bi];
                     let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
                     if d <= 4 {
                         *trust = (*trust + 0.02).min(1.0);
@@ -97,23 +105,25 @@ impl Sim {
                 friends.truncate(8);
                 self.agents[ai].friends = friends;
             }
-            // 邻非亲者可结新友
+            // 邻非亲者可结新友（空间哈希免全表扫）
             if self.agents[ai].friends.len() < 4 {
                 let my_traits_social = self.agents[ai].traits.social;
                 let existing: Vec<u32> =
                     self.agents[ai].friends.iter().map(|(f, _)| *f).collect();
                 let mut new_friend: Option<u32> = None;
-                for bj in 0..self.agents.len() {
-                    let b = &self.agents[bj];
+                self.for_each_agent_near(x, y, 2, |s, bj| {
+                    if new_friend.is_some() {
+                        return;
+                    }
+                    let b = &s.agents[bj];
                     if !b.alive || b.id == id {
-                        continue;
+                        return;
                     }
                     let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
                     if d <= 2 && !existing.contains(&b.id) {
                         new_friend = Some(b.id);
-                        break;
                     }
-                }
+                });
                 if let Some(fid) = new_friend {
                     let trust = 0.3 + my_traits_social * 0.3;
                     self.agents[ai].friends.push((fid, trust));
@@ -132,7 +142,8 @@ impl Sim {
             return;
         }
         // 生育门（依种群密度分级，The Human Box growth.rs；300-tick 昼等比缩放）
-        let pop = self.alive_pop();
+        // stats.pop 每由 recount_pop 维护，避免逐次全表扫描。
+        let pop = self.stats.pop as usize;
         let (e_min, h_min, hp_min, cd, pd) = if pop < 30 {
             (0.18, 0.18, 0.22, 175u32, 100.0f32)
         } else if pop < 80 {
@@ -184,12 +195,8 @@ impl Sim {
         }
         // 分娩
         let mother_traits = self.agents[ai].traits.clone();
-        let father_traits = if let Some(f) = self
-            .agents
-            .iter()
-            .find(|b| b.alive && b.id == self.agents[ai].partner)
-        {
-            f.traits.clone()
+        let father_traits = if let Some(fi) = self.agent_idx_of(self.agents[ai].partner) {
+            self.agents[fi].traits.clone()
         } else {
             mother_traits.clone()
         };
@@ -197,7 +204,7 @@ impl Sim {
             let a = &self.agents[ai];
             (a.x, a.y, a.civ, a.id)
         };
-        if self.alive_pop() >= self.cfg.sim.agent_cap as usize {
+        if self.stats.pop >= self.cfg.sim.agent_cap {
             self.agents[ai].birth_cd = 300;
             return;
         }
@@ -250,6 +257,8 @@ impl Sim {
             vy: 0.0,
             work_plan: None,
         });
+        // id 映射增量维护：新生儿 id = 旧 len
+        self.id_to_idx.push(self.agents.len() as i32 - 1);
         self.agents[ai].children.push(id);
         self.agents[ai].birth_cd = 200;
         // 产伤

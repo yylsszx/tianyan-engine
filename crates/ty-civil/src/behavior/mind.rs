@@ -1,7 +1,18 @@
 //! 心灵：意图状态机 + 感知键 Q 表 + 心声。
 
 use crate::behavior::{Purpose, Q_ROWS_CAP, N_ACT};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+
+/// FNV-1a 64（确定性、跨平台稳定）：感知键字符串 → u64。
+#[inline]
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
 
 /// 意图：去某处、到而作某事。跨 tick 持存，可被更高优先级否决。
 #[derive(Clone, Debug)]
@@ -51,10 +62,10 @@ impl ThoughtBuf {
     }
 }
 
-/// 一行 Q 值（感知键 → 38 动作价值）。
+/// 一行 Q 值（感知键 → 38 动作价值；键为 FNV-1a 哈希的 u64）。
 #[derive(Clone)]
 pub struct QRow {
-    pub key: String,
+    pub key: u64,
     pub q: Vec<f32>,
     /// 尝试计数（新颖度判断）。
     pub tried: u32,
@@ -68,12 +79,12 @@ pub struct QTable {
 }
 
 impl QTable {
-    pub fn row_mut(&mut self, key: &str) -> &mut QRow {
+    pub fn row_mut(&mut self, key: u64) -> &mut QRow {
         if let Some(p) = self.rows.iter().position(|r| r.key == key) {
             return &mut self.rows[p];
         }
         self.rows.push(QRow {
-            key: key.to_string(),
+            key,
             q: vec![0.0; N_ACT],
             tried: 0,
         });
@@ -89,18 +100,18 @@ impl QTable {
         self.rows.last_mut().unwrap()
     }
 
-    pub fn row(&self, key: &str) -> Option<&QRow> {
+    pub fn row(&self, key: u64) -> Option<&QRow> {
         self.rows.iter().find(|r| r.key == key)
     }
 
-    pub fn best_value(&self, key: &str) -> f32 {
+    pub fn best_value(&self, key: u64) -> f32 {
         self.row(key)
             .map(|r| r.q.iter().cloned().fold(f32::MIN, f32::max))
             .unwrap_or(0.0)
     }
 
     /// ε-贪心选择：返回动作。novelty：未试动作带种子分。
-    pub fn greedy(&self, key: &str, eps: f32, rng: &mut ty_core::rng::Rng, pool: &[u8]) -> Option<u8> {
+    pub fn greedy(&self, key: u64, eps: f32, rng: &mut ty_core::rng::Rng, pool: &[u8]) -> Option<u8> {
         let row = self.row(key)?;
         let mut best_a = pool[0];
         let mut best_v = f32::MIN;
@@ -129,8 +140,8 @@ impl QTable {
 pub struct Mind {
     pub intent: Option<Intent>,
     pub q: QTable,
-    /// 上一感知键（用于 Q 更新）。
-    pub last_key: String,
+    /// 上一感知键（用于 Q 更新；0 = 尚无）。
+    pub last_key: u64,
     /// 上一动作。
     pub last_a: u8,
     /// 悬而未决的奖励（逐 tick 累积，于下次决策时结算）。
@@ -144,9 +155,10 @@ impl Mind {
 }
 
 /// 部落民俗池（L0 联邦：个体经验自下而上汇聚，再自上而下扩散）。
+/// 键为感知键哈希（u64）；BTreeMap 保序 —— std HashMap 每进程迭代序随机，会破坏同种子跨进程确定性。
 #[derive(Clone, Default)]
 pub struct Customs {
-    pub pool: HashMap<String, Vec<f32>>,
+    pub pool: BTreeMap<u64, Vec<f32>>,
     /// 汇聚代数。
     pub gen: u32,
 }
@@ -154,10 +166,10 @@ pub struct Customs {
 impl Customs {
     /// 从成员 Q 表汇聚民俗（加权平均，权重 = 行命中）。
     pub fn pool_from(&mut self, members: &[&Mind]) {
-        let mut acc: HashMap<String, (Vec<f32>, f32)> = HashMap::new();
+        let mut acc: BTreeMap<u64, (Vec<f32>, f32)> = BTreeMap::new();
         for m in members {
             for row in &m.q.rows {
-                let e = acc.entry(row.key.clone()).or_insert_with(|| (vec![0.0; N_ACT], 0.0));
+                let e = acc.entry(row.key).or_insert_with(|| (vec![0.0; N_ACT], 0.0));
                 let w = 1.0 + row.tried as f32 * 0.25;
                 for k in 0..N_ACT {
                     e.0[k] += row.q[k] * w;
@@ -176,14 +188,14 @@ impl Customs {
         self.gen += 1;
         // 民俗池行数上限（同个体）
         if self.pool.len() > Q_ROWS_CAP * 2 {
-            let mut keys: Vec<(String, f32)> = self
+            let mut keys: Vec<(u64, f32)> = self
                 .pool
                 .iter()
-                .map(|(k, v)| (k.clone(), v.iter().fold(0.0f32, |a, x| a.max(*x))))
+                .map(|(k, v)| (*k, v.iter().fold(0.0f32, |a, x| a.max(*x))))
                 .collect();
             keys.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
             keys.truncate(Q_ROWS_CAP * 2);
-            let keep: std::collections::HashSet<String> = keys.into_iter().map(|(k, _)| k).collect();
+            let keep: std::collections::BTreeSet<u64> = keys.into_iter().map(|(k, _)| k).collect();
             self.pool.retain(|k, _| keep.contains(k));
         }
     }

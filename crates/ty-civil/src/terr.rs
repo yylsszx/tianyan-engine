@@ -6,6 +6,16 @@ use crate::settle::Tendril;
 impl Sim {
     /// 每 tick：各聚落按预算扩张 + 触须推进。
     pub fn territory_tick(&mut self) {
+        // 声称衰减（每 16 tick 批量）：让前沿争夺区随岁月重新开放，
+        // 否则边界一旦固化（claim≥0.30 永不衰减）战意恒 0，世界僵死。
+        // 有效 ~0.99993/tick：新声称 0.34 衰至争夺线 0.30 约 2k tick（约 7 年），
+        // 前沿数十年一换主，兼保稳定与活性。
+        if self.tick % 16 == 0 {
+            let d = 0.99993f32.powi(16);
+            for v in self.claim.iter_mut() {
+                *v *= d;
+            }
+        }
         let n = self.settles.len();
         for si in 0..n {
             if !self.settles[si].alive {

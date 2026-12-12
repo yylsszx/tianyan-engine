@@ -148,32 +148,42 @@ impl Sim {
                 }
             }
 
-            // —— 13 授艺：传手艺于邻亲 ——
+            // —— 13 授艺：传手艺于邻亲（空间哈希免全表扫）——
             13 => {
                 let mut taught = false;
                 let my_skills = self.agents[ai].skills;
-                for bj in 0..self.agents.len() {
-                    let b = &self.agents[bj];
-                    if !b.alive || b.id == self.agents[ai].id {
-                        continue;
+                let (am, af, ch, ai_id) = {
+                    let a = &self.agents[ai];
+                    (a.mother, a.father, a.children.clone(), a.id)
+                };
+                // 先收集邻亲，再统一写入（空间查询只读）
+                let mut kins: Vec<usize> = Vec::new();
+                self.for_each_agent_near(x, y, 2, |s, bj| {
+                    let b = &s.agents[bj];
+                    if !b.alive || b.id == ai_id {
+                        return;
                     }
-                    let is_kin = (b.mother == self.agents[ai].mother && self.agents[ai].mother != 0)
-                        || b.id == self.agents[ai].mother
-                        || b.id == self.agents[ai].father
-                        || self.agents[ai].children.contains(&b.id);
+                    let is_kin = (b.mother == am && am != 0)
+                        || b.id == am
+                        || b.id == af
+                        || ch.contains(&b.id);
                     if !is_kin {
-                        continue;
+                        return;
                     }
-                    if (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs() <= 2 {
-                        let b = &mut self.agents[bj];
-                        for k in 0..6 {
-                            if my_skills[k] > b.skills[k] {
-                                b.skills[k] = (b.skills[k] + 0.02).min(my_skills[k]);
-                            }
+                    let d = (b.x.floor() as i32 - x).abs() + (b.y.floor() as i32 - y).abs();
+                    if d <= 2 {
+                        kins.push(bj);
+                    }
+                });
+                for bj in kins {
+                    let b = &mut self.agents[bj];
+                    for k in 0..6 {
+                        if my_skills[k] > b.skills[k] {
+                            b.skills[k] = (b.skills[k] + 0.02).min(my_skills[k]);
                         }
-                        // 传半行 Q 经验
-                        taught = true;
                     }
+                    // 传半行 Q 经验
+                    taught = true;
                 }
                 if taught {
                     let a = &mut self.agents[ai];

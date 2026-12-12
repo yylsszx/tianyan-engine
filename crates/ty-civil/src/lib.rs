@@ -42,8 +42,9 @@ pub const CULT_DIM: usize = 6;
 pub const CULT_NAMES: [&str; CULT_DIM] = ["勇", "仁", "工", "祀", "商", "学"];
 /// 存活邦国上限（古典色 12 种）。
 pub const MAX_CIV: usize = 12;
-/// 战意矩阵容量（含亡国记录）。
-pub const HEAT_N: usize = 32;
+/// 战意矩阵容量（含亡邦记录位；64 → 远期分离不至枯竭，
+/// 死邦占坑不回收，32 在 ~10 万 tick 会满，64 可支撑超长程）。
+pub const HEAT_N: usize = 64;
 /// 大纪元名。
 pub const ERA_NAMES: [&str; 8] = ["洪荒", "垦拓", "聚落", "邦国", "争鸣", "典章", "大同", "陵谷"];
 
